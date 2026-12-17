@@ -1,0 +1,342 @@
+# ML-assisted receive: design
+
+Branch `feat/ml-assist`, cut from `feat/weak-signal-dsp` (483e75f), with the
+uncommitted deep-search work (`deep_search.py`, `restore.py`, the
+`sync_detect.py` changes) carried over.
+
+## Ground rules
+
+1. **Steer, never paint.** No model writes pixels. Models output decode
+   parameters: line timing, frequency bias, line weights and denoise
+   strength. The models also score candidates. Every pixel still comes from
+   the audio through the existing DSP (`baseband_frequency`, `sample_pixels`,
+   `restore_image`). A wrong model output can make the image worse, but it
+   can't invent a callsign.
+2. **NumPy inference.** The app gets no new runtime dependency. Weights ship
+   as `.npz` files, about 8 MB FP32 in total (about 2M parameters), small
+   enough to stay in L2/L3 cache. Ops are limited to ones that are cheap and
+   exact in NumPy: conv1d/conv2d (im2col + matmul), depthwise conv, linear,
+   ReLU/GELU, LayerNorm/GroupNorm (BatchNorm folded at export), pooling and
+   a small GRU. Training uses PyTorch on the 4080 Super. Training code lives
+   outside the package and is never imported by the app.
+3. **Non-ML first.** The classical stages below come first: they're useful
+   on their own, they become input features for the models, and they set the
+   baseline each model has to beat.
+4. **Score on hfchannel.** Every change is scored on the `~/hf-channel-sim`
+   corpus (fading, QRN, QRM, drift), not just AWGN. The fixed corpus is never
+   used for training.
+
+## Inputs: audio + RGBL, aligned per line
+
+Both models work line by line, so the two inputs share a coordinate system.
+
+**Audio features** (per image line, the line's samples ± a margin, resampled
+to a fixed `T` = 4 × pixels-per-line):
+
+| channel | source |
+|---|---|
+| instantaneous frequency, normalized to the 1500–2300 Hz pixel range | `baseband_frequency`, unclipped |
+| log envelope | magnitude of the analytic signal |
+| local noise | discriminator variance in a sliding window |
+| sync matched-filter response | `sync_tracker.sync_score` |
+| in-band vs. out-of-band energy | catches QRM and crashes |
+
+**Image features**: the current decode as R, G, B and L (luma), unclipped
+floats from `restore.py`'s reader, as a strip of ±k lines around the target
+line. Also two per-row values: the noise level measured from the sync pulses
+and the sync-fit residual.
+
+## Classical stages (phase 1)
+
+These use the same "text is mostly vertical strokes" observation, done with
+correlation instead of learning.
+
+1. **Image-domain line alignment.** Cross-correlate each line's horizontal
+   luma gradient with its neighbours' (upsampled, so offsets are sub-pixel).
+   Vertical edges, which text is full of, give sharp peaks. Each line's
+   offset is weighted by peak sharpness and fused with the sync tracker's
+   timing in one robust fit. This repairs lines whose sync pulse was hit by
+   a crash or a fade but whose picture content still lines up.
+2. **Cross-channel alignment.** Martin and Scottie send G, B and R in
+   separate scans, and PD sends Y and chroma in separate scans, so a timing
+   error inside a line shows up as colour fringing. The same
+   gradient-correlation estimates a per-scan shift against the luma edges.
+3. **Vertical-consistency line weights.** Predict each row from the rows
+   above and below (edge-directed, so diagonals survive). A row with a large
+   residual relative to its noise level gets a low weight. The weights feed
+   `restore_image`'s per-row noise, so bad lines are rebuilt from cleaner
+   neighbours.
+4. **Text-region map.** Mark regions with dense, roughly periodic vertical
+   strokes and consistent stroke widths (a cheap stroke-width transform).
+   Inside them, stages 1 and 3 use tighter windows. The map also seeds the
+   OCR detector.
+5. **Callsign grammar.** An ITU prefix table plus regexes for callsigns,
+   Maidenhead grids, RST/SNR reports and the usual "CQ", "DE", "TNX" and
+   "73". OCR decodes against it (phase 4) and the legibility critic uses it.
+
+## Models
+
+### LineNet: decode steering (about 0.6M params)
+
+- **Input:** audio features for line *n* (5 × T), plus the RGBL strip for
+  lines *n−k…n+k* (4 × (2k+1) × W), plus the two per-row values.
+- **Architecture:** 1-D conv encoder over the audio, 2-D conv encoder over
+  the strip, pooled across width, then concatenated into an MLP head.
+- **Outputs per line:**
+  - Δt, a sub-sample timing correction to the tracked line start;
+  - Δf, a frequency bias (slow drift and per-line AFC);
+  - a line quality score in [0, 1], used as the row weight and the reject
+    threshold;
+  - a denoise strength that scales `restore_image`'s per-row h.
+- **Labels:** free from synthetic data. True line starts and the true
+  frequency offset or drift come from the channel simulator. True pixels
+  give the per-line error after decoding, and an oracle search over
+  strength gives the best denoise strength.
+- **Where it runs:** batch first (`restore_image`, `deep_search`). It's
+  cheap enough to run per line in `incremental_decoder` later, where a
+  Robot 36 line takes 150 ms.
+
+### TextNet: detect, read and critique (about 1.2M params)
+
+- **Detector:** a small FCN over RGBL, the text-region map and the LineNet
+  quality map. It outputs a text heatmap and a character-height map. Boxes
+  come from connected components.
+- **Recognizer:** a CRNN with CTC over each box crop, normalized to a fixed
+  height. Charset: `A–Z 0–9 / - . space`, plus `Ø`, which some templates use
+  for zero.
+- **Decoding:** CTC beam search weighted by the grammar from stage 5.
+  Optional priors: the user's own log, recently decoded callsigns, and the
+  callsign field of any CW ID or VIS-extension data.
+- **Critic:** the total grammar-weighted log-likelihood over the detected
+  text is a "legibility" score. `deep_search` already tries candidate decode
+  parameters, and it can rank them by this score plus a sharpness term. The
+  model steers the choice and still paints nothing.
+- **Output to the user:** recognized strings with confidences and boxes, as
+  an overlay and as text in the RX log. Strings that disagree across
+  candidate decodes are flagged, not resolved silently.
+
+## Training data
+
+There are two sources: our own on-air captures in `meme_sources/`, and a
+large generated set passed through the HF simulator. Neither goes into git.
+
+### meme_sources and the on-air recordings (real, small)
+
+17 folders (`manifest.csv` describes each). Each pairs the original web
+image (`source/`) with 1–4 of our own on-air decodes (`received/`, 320×256,
+Robot 36, Martin and Scottie, from both `test` and `upstream_main` builds).
+The source of each decode is known, but the transmission differs: other
+crops, mirroring, padding, and captions the sender added.
+
+**Audio.** The `test` build autosaves RX audio next to its images in
+the configured `images_save_dir`: 196 WAVs (1.1 GB, 16–17 Dec,
+Martin M1/M2, Scottie S1/S2, Robot 36) beside 587 PNGs. Matching by
+timestamp gives 19 distinct WAVs that cover 16 of the 17 folders. Only
+`homer_arms_up` has no recording. The `upstream_main` decodes have no WAV of
+their own, but each falls 0–19 s from a `test` WAV of the same mode, so both
+builds decoded the same transmission. Phase 0 confirms each match by
+decoding the WAV. The other 177 WAVs are unlabelled on-air audio.
+
+**Where it lives.** Training reads from a local data directory set by
+`OPEN_SSTV_DATA`, outside both checkouts, with `meme_sources/` and a copy
+of the on-air WAVs. It doesn't read straight from the Windows folder, because WSL's
+`/mnt/c` is slow. A `pairs.json` index records folder, received PNG, WAV,
+source, time offset, and registration. None of this, and nothing derived
+from it, is committed.
+
+How we use it:
+
+1. **Real-world hold-out (audio → image).** These pairs are the only test
+   that runs the real path end to end. Register each received decode to its
+   source with a similarity transform, a mirror flag and a crop box, from
+   feature matching and then ECC refinement. The registered source becomes
+   the reference. Then decode the WAV with the baseline and with each new
+   stage, and score PSNR and SSIM where sender and source agree (captions
+   and second panels are masked). The old PNGs are kept as a third point:
+   what each build actually showed on the night.
+2. **OCR ground truth from real decodes.** Transcribe the captions and
+   overlay text by hand, with boxes, into `labels.json`. These are the only
+   labelled examples of text that crossed the air with audio attached, so
+   they're test data only, never training data.
+3. **Real-channel labels and a noise bank (from all 196 WAVs).**
+   - *Timing:* find each recording's line starts with an offline oracle:
+     the full sync tracker plus image-domain alignment, cross-checked
+     between the two builds' decodes. Keep only lines the methods agree on.
+     That gives real timing labels with real sender clock skew and glitches.
+   - *Channel residual:* where a recording has a registered source, re-encode
+     the source in the recording's mode, align it, and subtract. What's
+     left is real noise, QRM, crashes and fading. Cut it into a noise bank
+     that the generator can mix into synthetic transmissions next to
+     hfchannel's models.
+   - *Fine-tuning and calibration:* the unlabelled WAVs, with oracle timing,
+     fine-tune LineNet's timing and quality heads and test whether its
+     confidences are calibrated on real audio.
+4. **Content and style for generation.** The source images become base
+   content for the generator (random crops, scales and mirrors, as the
+   senders did). The captions in the received images set the text styles
+   the generator imitates: top and bottom meme captions in a heavy sans
+   with an outline, text on a white card, and text over a letterbox.
+5. **Degradation reference.** We compare simulated decodes' error
+   statistics (streaks, slant, colour fringing, noise texture) against the
+   real ones to check that the channel randomization covers what we see on
+   air.
+
+Split by transmission, never by file. A `test` WAV and its `upstream_main`
+PNG are the same transmission, so they always land in the same split.
+
+### Generated (bulk)
+
+Generated on the fly in a worker pool feeding the GPU. The models are small,
+so generation is the bottleneck and the 32 cores do the work. There's
+nothing to store except a fixed validation shard, and each epoch sees new
+data. A rough estimate is 5–10 transmissions per second, and that needs
+measuring in phase 0.
+
+1. **Content.**
+   - meme_sources originals, augmented (see 3 above).
+   - Procedural images: gradients, shapes, textures, test cards and colour
+     bars, so the models see hard vertical edges and flat fields.
+   - An openly licensed photo set (for example DIV2K, or a COCO or Open
+     Images subset), so natural images aren't limited to 17 sources. This
+     is a download and needs your OK.
+2. **Text overlays.** Strings: callsigns generated from the ITU prefix
+   table, grids, reports, names, "CQ"/"DE"/"73" layouts, and meme-style
+   captions. Fonts: openly licensed ones bundled under `training/fonts/`
+   (Anton or Oswald for the meme style, and DejaVu, Liberation and Noto for
+   templates), at sizes 10–48 px, with outlines, shadows, cards and
+   contrast varied. The ground truth is each string and its box.
+3. **Encode** with both `open_sstv.core.encoder` and hfchannel's reference
+   encoder (`hfchannel.sstv`), which is independent of PySSTV. That way the
+   models don't learn one encoder's timing quirks. Modes are weighted
+   toward Robot 36, Martin M1/M2, Scottie S1 and PD 120. Sender-side faults
+   are injected as well: sample-clock skew (slant) and the line-timing
+   glitches that 483e75f handles.
+4. **Channel.** Build `hfchannel.ChannelConfig` directly with randomized
+   parameters, not the named presets:
+   - SNR from −5 to +20 dB;
+   - Watterson delay and Doppler spread, Rician K;
+   - QSB depth and period;
+   - crash rate, crackle and buzz;
+   - interferers (CW, RTTY, voice, digital crowd, a second SSTV station);
+   - tuning offset and drift;
+   - AGC constants.
+
+   The named presets are only sampling anchors, so the fixed corpus's
+   exact configurations and seeds are never trained on. A share of samples
+   also gets a clip from the real noise bank (see above) on top of, or in
+   place of, the simulated noise.
+5. **Decode** with the current pipeline and log every intermediate: tracked
+   line starts, AFC, per-row noise and unclipped planes. The labels come
+   from the generator:
+   - true line starts (encoder segment times + `rx_delay_samples` + skew);
+   - the true offset and drift;
+   - the clean image;
+   - the text strings and boxes.
+
+### Hold-outs
+
+- the fixed hfchannel corpus (the memory rule: every decoder change is
+  scored on it);
+- the meme_sources transmissions: 19 WAVs with registered sources and
+  hand-labelled text (real-world image and OCR, audio end to end);
+- `onair_compare/`.
+
+## Evaluation
+
+Run against the baseline (current `restore_image` / `deep_search`):
+
+- image: PSNR and SSIM against the reference on the corpus, per preset and
+  SNR;
+- timing: per-line start error (synthetic only);
+- text: character error rate and exact callsign match rate, on the corpus
+  (whose test card needs a callsign overlay, which phase 0 adds) and on the
+  hand-labelled meme_sources captions;
+- real world: PSNR and SSIM of meme_sources decodes against their registered
+  sources;
+- cost: wall time per image on CPU, and peak memory.
+
+## Layout
+
+```
+src/open_sstv/core/line_align.py     classical stages 1–4
+src/open_sstv/core/callsign.py       grammar, ITU prefixes
+src/open_sstv/ml/runtime.py          NumPy ops + .npz loader
+src/open_sstv/ml/linenet.py          feature extraction + LineNet forward
+src/open_sstv/ml/textnet.py          detector, recognizer, CTC beam
+src/open_sstv/ml/weights/*.npz       shipped weights (~8 MB)
+training/                            torch models, datagen, train loops,
+                                     export_npz.py, parity tests (not packaged)
+training/bench.py                    scoring: hfchannel corpus, callsign-card
+                                     corpus, on-air pairs
+```
+
+Every forward pass gets a torch-vs-NumPy parity test (max abs diff < 1e-4)
+in CI. CI runs the NumPy side only.
+
+## Phase 0 status (17 Dec 2026)
+
+- Data lives in `~/sstv-data` (`OPEN_SSTV_DATA`), outside git:
+  - `onair/`: 196 WAVs + PNGs;
+  - `meme_sources/`;
+  - `fonts/`: 49 Windows fonts, used only for local rendering;
+  - `photos/`: DIV2K (800), COCO train2017 (about 118k) and 1,765 of the
+    user's own pictures (`local/photo`, `local/text`);
+  - `derived/`: `onair_index.json`, `pairs.json`, `registration.json`,
+    `text_labels.json`, `register/`, `val_shard/` (600 samples) and
+    `text_corpus/`.
+- **Pairs.** 27 of 33 meme_sources decodes are verified against their WAV
+  (shift-tolerant NCC ≥ 0.6, most ≥ 0.95). 26 of 33 have a usable
+  registration to the original (NCC ≥ 0.5 and ≥ 30 % agreement).
+- **Text labels.** 85 hand-labelled items, 59 of them certain.
+- **Generator** (`training/datagen/`): it simulates at 16 kHz and delivers
+  48 kHz audio, because the receive filter removes everything above 8 kHz.
+  - Timing labels are the decoder's own line grid on the clean, skewed
+    audio, carried through padding, glitches and the receive filter's group
+    delay at 1200 Hz. They agree with the decoder on clean signals within
+    1–5 samples at 48 kHz.
+  - Labels reference the first multipath tap; `meta.taps` keeps the
+    channel so the centroid convention can be used instead.
+- **Generation box** (`$SSTV_REMOTE`: 24 cores, 62 GB, data in
+  `~/sstv-ml`): 8.4 samples/s, about 30k transmissions an hour. Locally
+  (WSL, 30 GB) it manages 3.5 samples/s.
+- **Baseline** (`derived/bench/baseline-483e75f.json`, on the box).
+  Failed decodes count as 0 dB, so a variant can't score higher by
+  refusing to decode.
+
+  | variant | corpus failures | corpus PSNR | text-box PSNR (awgn 3/8/15 dB) | on-air PSNR (12 tx) | s/decode |
+  |---|---|---|---|---|---|
+  | `live` (`decode_wav`) | 48 / 644 | lowest | 13.5 / 15.8 / 19.0 | 14.45 | 3.6 |
+  | `deep` | 9 / 644 | +0 to +1 dB on `live` | 13.5 / 15.8 / 19.0 | 14.46 | 7.3 |
+  | `deep_restore` | 9 / 644 | +1.5 to +4 dB on `deep` | 15.0 / 17.4 / 20.2 | **17.68** | 11.6 |
+
+  `deep_restore` is the bar to beat. Its gain inside text boxes (+1 to
+  1.5 dB) is about half its whole-image gain (+2 to 4 dB), so the denoiser
+  softens text. That's the gap the text-aware stages target. The hardest
+  presets for everything are `contest`, `polar_flutter` and
+  `itu_high_disturbed`.
+- **Moved to phase 1.** The timing oracle and the real-noise bank both need
+  image-domain line alignment, so they come after it.
+- **Decoder findings** for the deep-search branch:
+  - 52 of the 200 on-air WAVs are watchdog-cut recordings that start after
+    the VIS. Both `decode_wav` and `deep_search` find nothing in any of
+    them, although the live decoder drew rows from all of them, including
+    one full Robot 36 image.
+  - After a sender dropout, the tracker stays a full dropout length off for
+    several lines.
+
+## Phases
+
+0. Bench harness: a corpus variant with a callsign overlay, OCR metrics,
+   baseline numbers. Copy the on-air WAVs to the data directory, build
+   `pairs.json`, register meme_sources, label its captions, and run the
+   timing oracle and noise-bank extraction. Build the
+   generator (content, text, encode, randomized channel, decode, labels) and
+   measure its throughput. A training venv in the worktree (torch + cu12).
+1. Classical stages 1–5. Score them; they may be enough to ship alone.
+2. NumPy runtime, export, parity tests.
+3. LineNet: data generator, training, wired into `restore_image` and
+   `deep_search`.
+4. TextNet: detector, recognizer, grammar beam search, critic in
+   `deep_search`.
+5. GUI/CLI: a setting toggle, the text overlay, recognized calls in the RX
+   log.
