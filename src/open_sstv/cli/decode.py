@@ -1,28 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``sstv-app-decode`` — decode an SSTV WAV file into an image.
+"""Decode SSTV images from a WAV or FLAC recording.
 
 Usage::
 
-    sstv-app-decode in.wav -o out.png
-    sstv-app-decode in.wav -o out.png --quiet
+    open-sstv-decode in.wav -o out.png
+    open-sstv-decode in.wav -o out.png --deep
 
-A thin argparse wrapper around ``open_sstv.core.decoder.decode_wav``.
-The companion to ``sstv-app-encode``: together they let us run an
-encode→decode round-trip on the command line without bringing up Qt
-or audio hardware. This is the headless smoke test for the entire
-RX pipeline.
-
-Robot 36 images decoded here run through the same slowrx-style sampler
-and colour matrix (``core.robot36_dsp``) as the GUI's live decoder.
-
-Audio loading is ``audio.file_io.load_audio_file``: WAV (8/16/24/32-bit
-PCM via stdlib ``wave``, float / EXTENSIBLE via ``scipy.io.wavfile``) and
-FLAC (optional ``soundfile``). Multi-channel audio is mixed to mono.
+The default search returns one complete image. Use ``--deep`` to
+include partial images and search the entire file for VIS headers
+and line sync, with noise reduction (``--no-denoise`` turns it off).
+Multiple images get numbered filenames (``out_1.png``, ``out_2.png``, ...).
+Use ``--quiet`` to suppress success messages.
 
 Exit codes:
-    0  success — image decoded and written
-    1  unrecoverable error (file not found, no VIS detected, decode failed)
-    2  argparse-rejected arguments (handled by argparse itself)
+    0  All decoded images were saved.
+    1  No image decoded, or a file operation failed.
+    2  Invalid arguments.
 """
 from __future__ import annotations
 
@@ -69,6 +62,23 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--deep",
+        action="store_true",
+        help=(
+            "Decode all images in the recording, including partial images "
+            "and those without a VIS header. Number the output files if "
+            "more than one image is found."
+        ),
+    )
+    parser.add_argument(
+        "--no-denoise",
+        action="store_true",
+        help=(
+            "With --deep, skip noise reduction and decode pixels as the "
+            "live decoder does."
+        ),
+    )
+    parser.add_argument(
         "-q",
         "--quiet",
         action="store_true",
@@ -109,6 +119,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"sstv-app-decode: {exc}", file=sys.stderr)
         return 1
 
+    if args.deep:
+        return _main_deep(args, samples, fs)
+
     result = decode_wav(samples, fs)
     if result is None:
         print(
@@ -125,18 +138,9 @@ def main(argv: list[str] | None = None) -> int:
     # because the timestamp is per-second; on the rare second-bucket
     # collision the user can pass ``-o`` explicitly.
     if args.output is None:
-        out_dir = Path(platformdirs.user_pictures_dir()) / "Open-SSTV"
-        timestamp = _dt.datetime.now(tz=_dt.UTC).strftime("%Y%m%d_%H%M%S")
-        args.output = out_dir / f"sstv_{result.mode.value}_{timestamp}.png"
+        args.output = _default_output(result.mode.value)
 
-    try:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        result.image.save(args.output)
-    except OSError as exc:
-        print(f"sstv-app-decode: failed to write image: {exc}", file=sys.stderr)
-        return 1
-    except ValueError as exc:
-        print(f"sstv-app-decode: failed to write image: {exc}", file=sys.stderr)
+    if not _save(result.image, args.output):
         return 1
 
     if not args.quiet:
@@ -145,6 +149,49 @@ def main(argv: list[str] | None = None) -> int:
             f"(mode={result.mode.value}, vis=0x{result.vis_code:02x}, "
             f"size={result.image.size[0]}x{result.image.size[1]})"
         )
+    return 0
+
+
+def _default_output(mode_name: str) -> Path:
+    out_dir = Path(platformdirs.user_pictures_dir()) / "Open-SSTV"
+    timestamp = _dt.datetime.now(tz=_dt.UTC).strftime("%Y%m%d_%H%M%S")
+    return out_dir / f"sstv_{mode_name}_{timestamp}.png"
+
+
+def _save(image: object, path: Path) -> bool:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        image.save(path)  # type: ignore[attr-defined]
+    except (OSError, ValueError) as exc:
+        print(f"sstv-app-decode: failed to write image: {exc}", file=sys.stderr)
+        return False
+    return True
+
+
+def _main_deep(args: argparse.Namespace, samples: np.ndarray, fs: int) -> int:
+    """Write every image ``deep_search`` finds; number them if there are several."""
+    from open_sstv.core.deep_search import deep_search  # noqa: PLC0415
+    from open_sstv.core.modes import MODE_TABLE  # noqa: PLC0415
+
+    found = deep_search(samples, fs, denoise=not args.no_denoise)
+    if not found:
+        print("sstv-app-decode: no SSTV image found", file=sys.stderr)
+        return 1
+    base = args.output or _default_output(found[0].mode.value)
+    for i, img in enumerate(found, start=1):
+        path = base if len(found) == 1 else base.with_name(f"{base.stem}_{i}{base.suffix}")
+        if not _save(img.image, path):
+            return 1
+        if not args.quiet:
+            height = MODE_TABLE[img.mode].height
+            rows = "complete" if img.complete else (
+                f"lines {img.first_row}–{img.first_row + img.lines} of {height}"
+            )
+            print(
+                f"sstv-app-decode: wrote {path} (mode={img.mode.value}, "
+                f"from {'VIS' if img.source == 'vis' else 'line sync'} at "
+                f"{img.start_s:.1f} s, {rows})"
+            )
     return 0
 
 

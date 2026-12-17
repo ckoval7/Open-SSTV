@@ -2212,10 +2212,12 @@ class MainWindow(QMainWindow):
     def _on_decode_audio_file_requested(self) -> None:
         """RX panel → Decode Audio: pick a WAV/FLAC, decode off-thread.
 
-        On success the resulting image lands in the gallery via the same
-        ``_on_rx_image_complete`` path used for live RX, so the user
-        sees it appear in the thumbnail strip and can save / drag-out
-        normally.  On failure the status bar carries the explanation.
+        The worker runs ``core.deep_search``: every image in the file,
+        including partial images and images without a VIS header, lands
+        in the gallery via the same ``_on_rx_image_complete`` path used
+        for live RX, so the user sees each appear in the thumbnail strip
+        and can save / drag-out normally.  On failure the status bar
+        carries the explanation.
         """
         if self._offline_decode_thread is not None:
             # Previous decode still in flight — ignore re-entrant click.

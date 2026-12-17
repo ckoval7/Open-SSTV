@@ -34,10 +34,11 @@ in each pair.
 
 Public API
 ----------
-detect_line_sync(filtered, fs, *, min_lines=MIN_LINES) -> SyncLock | None
+detect_line_sync(filtered, fs, *, min_lines=MIN_LINES, deep=False) -> SyncLock | None
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from math import gcd
 from typing import TYPE_CHECKING
@@ -48,7 +49,7 @@ from scipy import signal
 from open_sstv.core.demod import SSTV_BLACK_HZ, SSTV_SYNC_HZ, analytic_signal
 from open_sstv.core.modes import MODE_TABLE, Mode
 from open_sstv.core.sync_tracker import sync_score
-from open_sstv.core.vis import _bandpass_power
+from open_sstv.core.vis import _bandpass_power, _bandpass_response
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -222,19 +223,116 @@ def _n_lines(track: NDArray, period_ms: float) -> int:
     return int((track.size - np.ceil(period_ms)) // period_ms) + 1
 
 
+#: Deep search (``detect_line_sync(deep=True)``) folds every line in the
+#: buffer, so the period must hold to about a millisecond across the
+#: whole span: 100 ppm smears a 256-line Martin fold by 11 ms. It searches
+#: the same ±0.3 % as the short fold in steps that keep the fold within
+#: ``_DEEP_SMEAR_MS`` of the true sync on every line.
+_DEEP_SMEAR_MS: float = 1.0
+
+#: Lowest z a deep fold must reach. The deep search tries hundreds of
+#: periods per mode, so noise peaks higher than in a short fold. Calibrated
+#: on noise and on image audio from every mode (see ``tests/core/test_deep_search.py``).
+DEEP_MIN_Z: float = 9.0
+
+
+def _deep_fold(
+    track: NDArray, nominal_ms: float, min_lines: int
+) -> tuple[float, float, int, float, int] | None:
+    """Find the line period with the highest fold contrast across the full track.
+
+    ``track`` contains one sync score per millisecond. Search within
+    ±3000 ppm of the line period ``nominal_ms`` in ms. Return
+    ``(z, contrast, phase_ms, period_ms, n_lines)`` or ``None`` if fewer
+    than ``min_lines`` lines fit. ``z`` is the peak contrast in scaled
+    median absolute deviations.
+    """
+    p = nominal_ms
+    n = _n_lines(track, p * (1.0 + _PERIOD_SPAN))
+    if n < min_lines:
+        return None
+    nb = max(1, int(round(np.sqrt(n))))
+    n_blocks = -(-n // nb)
+    # Steps that keep line k within ±_DEEP_SMEAR_MS / 2 of the true sync
+    # for every k in a block (coarse) or in the fold (fine).
+    d_coarse = _DEEP_SMEAR_MS / (nb * p)
+    d_fine = _DEEP_SMEAR_MS / (n * p)
+    coarse = np.arange(-_PERIOD_SPAN, _PERIOD_SPAN + d_coarse / 2, d_coarse)
+    fine = np.arange(-_PERIOD_SPAN, _PERIOD_SPAN + d_fine / 2, d_fine)
+    width = int(np.ceil(p))
+    k_mid = (np.arange(n_blocks) * nb + (np.minimum(nb, n - np.arange(n_blocks) * nb) - 1) / 2.0)
+    # Largest shift a fine period can need from its nearest coarse period.
+    shift_max = int(np.ceil(float(k_mid[-1]) * p * d_coarse / 2.0)) + 1
+    med = float(np.median(track))
+    pad = shift_max + width
+    padded = np.concatenate((np.full(pad, med), track, np.full(pad + width, med)))
+    phases = np.arange(-shift_max, width + shift_max) + pad
+    # profiles[b, c, φ]: block b folded at coarse period c, with phases
+    # φ ∈ [−shift_max, width + shift_max) so that shifted profiles stay in range.
+    profiles = np.empty((n_blocks, coarse.size, phases.size))
+    for b in range(n_blocks):
+        k = np.arange(b * nb, min(n, (b + 1) * nb))
+        starts = np.round(np.outer(1.0 + coarse, k) * p).astype(int)
+        idx = starts[:, :, None] + phases[None, None, :]
+        profiles[b] = padded[np.minimum(idx, padded.size - 1)].sum(axis=1)
+    nearest = np.clip(np.round((fine + _PERIOD_SPAN) / d_coarse).astype(int), 0, coarse.size - 1)
+    shifts = np.round(np.outer(fine - coarse[nearest], k_mid) * p).astype(int)
+    # Each fine period: Σ_b profiles[b, nearest, shift_max + shift_b + φ].
+    phi = np.arange(width)
+    b_idx = np.arange(n_blocks)[None, :, None]
+    c_idx = nearest[:, None, None]
+    taps = shift_max + shifts[:, :, None] + phi[None, None, :]
+    folds = profiles[b_idx, c_idx, taps].sum(axis=1) / n
+    med_f = np.median(folds, axis=1)
+    mad_f = np.median(np.abs(folds - med_f[:, None]), axis=1) * 1.4826
+    peak = folds.argmax(axis=1)
+    contrast = folds[np.arange(fine.size), peak] - med_f
+    best = int(np.argmax(contrast))
+    z = float(contrast[best] / (mad_f[best] + 1e-12))
+    return z, float(contrast[best]), int(peak[best]), p * (1.0 + float(fine[best])), n
+
+
+def _deep_mode_best(
+    spec: ModeSpec,
+    nominal: float,
+    track: Callable[[ModeSpec, float], NDArray],
+    min_lines: int,
+) -> tuple[float, float, ModeSpec, float, float, int, int] | None:
+    """Find the best period, phase, and tuning offset for mode ``spec``.
+
+    ``nominal`` is the line period in ms. ``track(spec, offset_hz)``
+    returns one sync score per millisecond at the given offset in Hz.
+    Return ``(z, contrast, spec, offset_hz, period_ms, phase_ms, n_lines)``
+    or ``None`` if fewer than ``min_lines`` lines fit.
+    """
+    combined = np.max([track(spec, o) for o in _OFFSETS_HZ], axis=0)
+    res = _deep_fold(combined, nominal, min_lines)
+    if res is None:
+        return None
+    z, contrast, phase, period, n_lines = res
+
+    def peak_at(o: float) -> float:
+        profile = _fold(track(spec, o), period, n_lines)
+        near = np.take(profile, np.arange(phase - 1, phase + 2), mode="wrap")
+        return float(near.max() - np.median(profile))
+
+    off = max(_OFFSETS_HZ, key=peak_at)
+    return z, contrast, spec, off, period, phase, n_lines
+
+
 def detect_line_sync(
-    filtered: NDArray, fs: int, *, min_lines: int = MIN_LINES
+    filtered: NDArray, fs: int, *, min_lines: int = MIN_LINES, deep: bool = False
 ) -> SyncLock | None:
-    """Recognise an SSTV mode from the sync pulses in ``filtered``.
+    """Identify the mode and line timing from repeated sync pulses.
 
-    Pass ``dsp_utils.sstv_bandpass`` output as ``filtered``. The buffer must
-    hold ``min_lines`` + 1 lines of the slowest mode (9.5 s for Scottie DX
-    by default). A matching period and sync shape align the pulses across
-    lines. Partial matches generally yield lower fold contrast.
+    Pass mono ``filtered`` audio from ``dsp_utils.sstv_bandpass`` at ``fs`` Hz.
+    Allow ``min_lines`` + 1 lines of the slowest mode (9.5 s by default).
+    Set ``deep=True`` for long recordings to refine the period across
+    the full buffer. In deep mode, ``first_sync`` marks the phase of the
+    line grid and may precede the transmission.
 
-    Return ``None`` for shorter buffers. Also return ``None`` if the
-    highest-contrast fold falls below ``MIN_FOLD_Z`` or the higher
-    threshold for short folds.
+    Return a ``SyncLock`` or ``None`` for invalid or insufficient audio,
+    low fold significance, or a tone outside the allowed tuning range.
     """
     arr = np.asarray(filtered, dtype=np.float64)
     if arr.ndim != 1 or fs < 1000 or arr.size == 0:
@@ -263,6 +361,11 @@ def detect_line_sync(
     found: list[tuple[float, float, ModeSpec, float, float, int, int]] = []
     for spec in candidates:
         nominal = spec.line_time_ms
+        if deep:
+            deep_best = _deep_mode_best(spec, nominal, track, min_lines)
+            if deep_best is not None:
+                found.append(deep_best)
+            continue
         off = max(
             _OFFSETS_HZ,
             key=lambda o: _fold_stats(
@@ -287,7 +390,7 @@ def detect_line_sync(
     # image structure limited z to 11 while Wraase SC2-180 passed at 23.
     # Wait for more lines if the highest-contrast fold falls short.
     best = max(found, key=lambda f: f[1])
-    if best[0] < _min_fold_z(best[6]):
+    if best[0] < (DEEP_MIN_Z if deep else _min_fold_z(best[6])):
         return None
     # A longer period can align every mth pulse (Scottie DX is 7 × Robot 36).
     # The fundamental retains most of the contrast. Folding a long-period
@@ -307,13 +410,22 @@ def detect_line_sync(
             break
 
     z, _, spec, off, period_ms, phase_ms, n_lines = best
-    first = _first_line(track(spec, off), period_ms, phase_ms, n_lines)
+    # Per-line peaks are too weak for ``_first_line`` at deep-search SNRs;
+    # ``deep_search`` finds the image's extent itself.
+    first = 0 if deep else _first_line(track(spec, off), period_ms, phase_ms, n_lines)
     scale = fs / 1000.0
     line_period = float(period_ms * scale)
     first_sync = float((phase_ms + first * period_ms) * scale)
     # A 30 Hz trial error shifts phase by over half a cycle during a
     # 20 ms PD sync and can displace the fold peak. Refine the phase
     # with the measured tone before measuring again on the corrected grid.
+    if deep:
+        # The fold's period can be off by a few ppm, over a millisecond by
+        # the end of a long image: enough to pull the sync tone windows
+        # into the porch.
+        first_sync, line_period = _refine_period(
+            arr, fs, spec, off, first_sync, line_period
+        )
     offset, _ = _measure_sync_tone(arr, fs, spec, first_sync, line_period, off)
     first_sync = _refine_phase(arr, fs, spec, offset, first_sync, line_period)
     if spec.name == Mode.ROBOT_36 and not _robot36_even_phase(
@@ -348,6 +460,22 @@ _NOISE_HIGH_HZ: float = 2350.0
 _MIN_TONE_SAMPLES: int = 32
 
 
+def _noise_shape(window: NDArray, nfft: int, fs: int) -> NDArray:
+    """Return the expected relative noise power in each real FFT bin.
+
+    ``window`` contains the pulse weights, ``nfft`` is the even transform
+    length, and ``fs`` is the sample rate in Hz. The reference is white
+    noise through the SSTV bandpass with unit power at midband.
+    """
+    freqs = np.fft.rfftfreq(nfft, 1.0 / fs)
+    response = _bandpass_response(freqs, fs)
+    full = np.concatenate((response, response[-2:0:-1]))
+    kernel = np.abs(np.fft.fft(window, nfft)) ** 2
+    kernel /= kernel.sum()
+    smoothed = np.real(np.fft.ifft(np.fft.fft(full) * np.fft.fft(kernel)))
+    return np.asarray(np.maximum(smoothed[: freqs.size], 1e-6))
+
+
 def _measure_sync_tone(
     arr: NDArray,
     fs: int,
@@ -356,15 +484,15 @@ def _measure_sync_tone(
     period: float,
     coarse_hz: float,
 ) -> tuple[float, float]:
-    """Estimate ``(offset_hz, snr_db)`` from sync pulses at ``first + k·period``.
+    """Estimate tuning offset and SNR from the 1200 Hz sync pulses.
 
-    Exclude up to 0.5 ms at each end of the 1200 Hz pulses. As with the
-    VIS leader, the remaining signal is a tone in noise. The offset comes
-    from the peak of the averaged Hann periodograms within ``_TONE_SEARCH_HZ``
-    of ``coarse_hz``, with parabolic interpolation. As in ``vis._leader_snr_db``,
-    SNR compares main-lobe energy with median noise density between
-    ``_NOISE_LOW_HZ`` and ``_NOISE_HIGH_HZ``.
-    Return ``(coarse_hz, nan)`` if there is too little audio to measure.
+    ``arr`` contains bandpassed samples at ``fs`` Hz. ``spec`` sets the
+    pulse duration. ``first`` and ``period`` give the first pulse position
+    and line spacing in samples. ``coarse_hz`` is the initial offset in Hz.
+
+    Return ``(offset_hz, snr_db)`` with SNR in a 2500 Hz bandwidth.
+    An unavailable SNR is NaN. If the spectrum cannot be measured,
+    the offset defaults to ``coarse_hz``.
     """
     pulse = int(round(spec.sync_pulse_ms / 1000.0 * fs))
     # Trim less off short pulses at low rates (a Martin sync is 39
@@ -388,27 +516,48 @@ def _measure_sync_tone(
     psd /= count
     freqs = np.fft.rfftfreq(nfft, 1.0 / fs)
     near = np.flatnonzero(np.abs(freqs - (SSTV_SYNC_HZ + coarse_hz)) <= _TONE_SEARCH_HZ)
-    if near.size < 3:
+    noise_bins = (freqs > _NOISE_LOW_HZ + coarse_hz) & (freqs < _NOISE_HIGH_HZ + coarse_hz)
+    if near.size < 3 or np.count_nonzero(noise_bins) < 8:
         return coarse_hz, float("nan")
-    i = int(near[np.argmax(psd[near])])
+    # The Hann main lobe of a pulse a few ms long spans ±500 Hz, and the
+    # bandpass skirt below 1200 Hz falls steeply under it. Expected noise
+    # in each bin is the filter's power response smoothed by the window's
+    # spectrum: taking the highest bin over that sloped floor pulled the
+    # offset 10–40 Hz up at −3 to −9 dB. Subtract that floor, then match
+    # the window's lobe (the trimmed pulse is a steady tone) instead of
+    # taking the highest bin.
+    shape = _noise_shape(window, nfft, fs)
+    # Hann periodogram scaling: white noise of variance σ² gives
+    # 0.375·n·σ² per bin; a tone of power P puts (nfft/2)·0.375·n·P into
+    # its positive-frequency bins. Each bin is the mean of ``count``
+    # exponential periodogram bins, a gamma variable whose median sits at
+    # about (1 − 1/(9·count))³ of the mean (ln 2 for one pulse, near 1 for
+    # many; dividing by ln 2 regardless read the noise 1.6 dB high).
+    per_bin = float(np.median(psd[noise_bins] / shape[noise_bins]))
+    per_bin /= (1.0 - 1.0 / (9.0 * count)) ** 3
+    excess = psd - per_bin * shape
+    lobe_shape = np.abs(np.fft.rfft(window, nfft)) ** 2
+    reach = min(lobe_shape.size - 1, int(np.ceil(2.0 * nfft / n)) + 1)
+    kernel = np.concatenate((lobe_shape[reach:0:-1], lobe_shape[: reach + 1]))
+    offsets = np.arange(-reach, reach + 1)
+
+    def match(i: int) -> float:
+        j = np.clip(i + offsets, 0, psd.size - 1)
+        return float(np.dot(excess[j], kernel))
+
+    scores = np.array([match(int(i)) for i in near])
+    best = int(np.argmax(scores))
+    i = int(near[best])
     tone_hz = float(freqs[i])
-    if 0 < i < psd.size - 1:
-        lm = np.log(psd[i - 1 : i + 2] + 1e-30)
-        den = lm[0] - 2.0 * lm[1] + lm[2]
+    if 0 < best < scores.size - 1:
+        y0, y1, y2 = scores[best - 1 : best + 2]
+        den = y0 - 2.0 * y1 + y2
         if den < 0:
-            tone_hz += 0.5 * float(lm[0] - lm[2]) / float(den) * float(freqs[1] - freqs[0])
+            tone_hz += 0.5 * float(y0 - y2) / float(den) * float(freqs[1] - freqs[0])
     offset = tone_hz - SSTV_SYNC_HZ
     # Hann main lobe: ±2 bins of the unpadded transform.
     lobe = np.abs(freqs - tone_hz) <= 2.0 * fs / n
-    noise_bins = (freqs > _NOISE_LOW_HZ + offset) & (freqs < _NOISE_HIGH_HZ + offset)
-    if np.count_nonzero(noise_bins) < 8:
-        return offset, float("nan")
-    # Hann periodogram scaling: white noise of variance σ² gives
-    # 0.375·n·σ² per bin; a tone of power P puts (nfft/2)·0.375·n·P into
-    # its positive-frequency bins. The median of exponentially
-    # distributed bins sits at ln 2 of their mean.
-    per_bin = float(np.median(psd[noise_bins])) / np.log(2.0)
-    lobe_energy = float(np.sum(psd[lobe])) - per_bin * np.count_nonzero(lobe)
+    lobe_energy = float(np.sum(excess[lobe]))
     if per_bin <= 0 or lobe_energy <= 0:
         return offset, float("nan")
     # Undo the bandpass skirt at the tone (−130 Hz puts it at 1070 Hz);
@@ -451,6 +600,31 @@ def _refine_phase(
     if not total.any():
         return first
     return first - half + int(np.argmax(total))
+
+
+def _refine_period(
+    arr: NDArray, fs: int, spec: ModeSpec, offset_hz: float, first: float, period: float
+) -> tuple[float, float]:
+    """Refine the first pulse position and line period from two phase estimates.
+
+    Pass bandpassed samples ``arr`` at ``fs`` Hz, mode ``spec``, and tuning
+    offset ``offset_hz`` in Hz. Supply and receive ``(first, period)`` in
+    samples. Return the inputs unchanged for too few lines or a correction
+    outside the drift tolerance.
+    """
+    n = int((arr.size - first) // period)
+    mid = n // 2
+    if mid < MIN_LINES:
+        return first, period
+    split = int(first + mid * period - period / 2)
+    head = _refine_phase(arr[:split], fs, spec, offset_hz, first, period)
+    tail = split + _refine_phase(
+        arr[split:], fs, spec, offset_hz, first + mid * period - split, period
+    )
+    refined = (tail - head) / mid
+    if abs(refined / period - 1.0) > _DEEP_SMEAR_MS / (n * spec.line_time_ms) * 4:
+        return first, period
+    return float(head), float(refined)
 
 
 def _first_line(track: NDArray, period_ms: float, phase_ms: int, n_lines: int) -> int:
@@ -504,4 +678,4 @@ def _robot36_even_phase(
     return vote >= 0.0
 
 
-__all__ = ["MIN_FOLD_Z", "MIN_LINES", "SyncLock", "detect_line_sync"]
+__all__ = ["DEEP_MIN_Z", "MIN_FOLD_Z", "MIN_LINES", "SyncLock", "detect_line_sync"]

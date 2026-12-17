@@ -11,6 +11,18 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Decode every image in a recording.** Choose Decode Audio on the RX
+  panel to add the images from a WAV or FLAC file to the gallery. Run
+  `open-sstv-decode in.wav -o out.png --deep` to save them as files.
+  Both searches include partial images and images without a VIS header.
+  In tests without headers, deep search recovered images at about 3 dB
+  lower SNR in a 2500 Hz bandwidth. It identified all 22 modes and
+  recovered at least 90 % of the lines in each of 88 trials at 0 and
+  −6 dB. On air, it separated a 22-line false start from a full image
+  and decoded two overlapping transmissions.
+- Decode Audio and `open-sstv-decode --deep` now apply noise reduction
+  to every image by default. Use `--deep --no-denoise` to decode pixels
+  as in live reception. Live decoding is unchanged.
 - **Automatic frequency correction (AFC) for SSB.** Signals up to about
   ±170 Hz off frequency decode as well as signals tuned exactly. Without
   AFC, even a 60 Hz error in either direction affects color and brightness.
@@ -42,6 +54,11 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Tuning and SNR when joining an image.** At −3 to −9 dB SNR in a
+  2500 Hz bandwidth, sync start overestimated the tuning offset by
+  10–40 Hz and underestimated SNR by about 1.6 dB. In tests, the
+  corrected offset was typically within a few Hz for Scottie S1,
+  PD 120, and Robot 36. Mean SNR error was about 0.5 dB or less.
 - **Better scan line alignment on weak signals.** Lines stay aligned down
   to about −1 dB SNR. Images look cleaner at 5–10 dB SNR (2500 Hz
   bandwidth). At 10 dB, severe tearing disappeared from PD 120 images.

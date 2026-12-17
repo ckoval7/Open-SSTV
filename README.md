@@ -201,11 +201,11 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history. &nbsp;|&nbsp;
   re-decode marginal signals later via `open-sstv-decode` or a different
   decoder. Lossy formats are deliberately excluded because compression
   artefacts degrade re-decode quality.
-- **Decode Audio (v0.3.10)** -- offline-decode a `.wav` or `.flac` file
-  from the RX panel; the result lands in the gallery exactly like a live
-  decode. Pairs naturally with v0.3.6 RX audio recording for re-running
-  marginal signals through the current decoder. Always enabled, including
-  during live capture (results interleave in the same gallery).
+- **Decode Audio** -- select a WAV or FLAC file on the RX panel to search
+  the whole recording. Each image appears in the gallery with noise
+  reduction applied, including partial images and those without a VIS
+  header. Missing rows are black. If there are no images, you’ll see
+  “No SSTV image found in file.”
 
 ### Logbook & QSO Logging (v0.4)
 - **Built-in QSO logbook** -- every transmission and reception can be captured
@@ -335,7 +335,9 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history. &nbsp;|&nbsp;
 ### CLI Tools
 - `open-sstv` -- launch the Qt desktop application.
 - `open-sstv-encode` -- encode an image to an SSTV WAV file without the GUI.
-- `open-sstv-decode` -- decode an SSTV WAV file back into an image without the GUI.
+- `open-sstv-decode` -- decode one complete image from a WAV or FLAC file.
+  Add `--deep` to save every image found, including partial images.
+  Use `--deep --no-denoise` to turn off the default noise reduction.
 - Both CLI tools work without Qt installed, for headless or scripted use (Raspberry
   Pi, CI pipelines, batch processing).
 
@@ -608,7 +610,8 @@ Known Windows caveats (expected, not yet verified on hardware):
 ```bash
 open-sstv                                              # Qt desktop app
 open-sstv-encode in.png --mode martin_m1 -o out.wav   # CLI encoder
-open-sstv-decode in.wav -o out.png                    # CLI decoder
+open-sstv-decode in.wav -o out.png                    # One complete image
+open-sstv-decode in.wav -o out.png --deep             # Multiple images use out_1.png, out_2.png, ...
 ```
 
 ## Testing focus areas

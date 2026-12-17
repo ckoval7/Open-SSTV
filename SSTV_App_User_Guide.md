@@ -954,27 +954,22 @@ The output is a mono 16-bit PCM WAV file ready to be played through a sound card
 
 ### 15.2 open-sstv-decode
 
-Decode an SSTV WAV file into an image.
-
-```
-open-sstv-decode INPUT.wav -o OUTPUT.png [--quiet]
-```
-
-**Arguments**:
-
-- `INPUT.wav` — Path to the input WAV file (16-bit PCM recommended; stereo is supported and mixed to mono)
-- `-o, --output` — Path to the output image file (format inferred from extension: PNG, JPEG, BMP, etc.) (required)
-- `-q, --quiet` — Suppress the success message
-
-**Example**:
+To save one complete image, run the first command. To search the whole recording, use `--deep`.
 
 ```bash
-open-sstv-decode recording.wav -o decoded_image.png
+open-sstv-decode recording.wav -o out.png
+open-sstv-decode recording.wav -o out.png --deep
 ```
 
-The decoder auto-detects the SSTV mode from the VIS header. If no valid VIS header is found, it exits with code 1 and prints an error to stderr.
+- Supply a WAV or FLAC file. The decoder mixes multiple channels to mono. FLAC requires `soundfile`.
+- Use `-o` or `--output` to set the filename. The extension sets the image format. If you omit it, the decoder saves a PNG in the `Open-SSTV` folder under your Pictures directory.
+- Use `--deep` to save up to 16 images, including partial images and those without a VIS header. Missing rows are black. With `-o out.png`, you get `out.png` for a single image or `out_1.png`, `out_2.png`, and so on in time order for multiple images.
+- Both `--deep` and Decode Audio in the app apply noise reduction to every image by default. Use `--deep --no-denoise` to turn it off and decode pixels as in live reception.
+- Use `-q` or `--quiet` to suppress success messages.
 
-> **Note:** `open-sstv-decode` uses the buffered decoder, while the GUI normally decodes incrementally. Both Robot 36 paths use the shared sampling and colour-conversion helpers in `core.robot36_dsp`; the CLI does not use a separate median + PIL colour pipeline. Signal acquisition, timing and correction settings can still affect the result, so do not assume pixel-identical output from every CLI/GUI comparison.
+With `--deep`, each message lists the mode, the source (VIS or line sync), and the time of the first decoded sync pulse in seconds. A full image is marked `complete`. For a partial image, `lines 0–22 of 240` means the first 22 lines. Counting starts at zero and excludes the end index.
+
+Both searches can identify the mode from line sync if the VIS header is missing. If no image decodes, the command prints an error to standard error and exits with code 1.
 
 ---
 

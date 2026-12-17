@@ -59,7 +59,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Signal, Slot
 
 from open_sstv.audio.file_io import load_audio_file
-from open_sstv.core.decoder import decode_wav
+from open_sstv.core.deep_search import deep_search
 from open_sstv.core.encoder import encode
 from open_sstv.core.modes import Mode
 
@@ -98,7 +98,10 @@ class OfflineDecodeWorker(QObject):
 
     @Slot(str)
     def decode(self, path: str) -> None:
-        """Load the audio file and run ``decode_wav`` on its samples.
+        """Load the audio file and run ``deep_search`` on its samples.
+
+        Emit ``image_complete`` once per image found, in time order,
+        including partial images and images without a VIS header.
 
         Public so unit tests can drive the worker synchronously without
         going through ``thread.started``.  Production callers should
@@ -135,14 +138,12 @@ class OfflineDecodeWorker(QObject):
             self.error.emit("Audio file is empty.")
             return
 
-        result = decode_wav(samples, fs)
-        if result is None:
-            self.error.emit(
-                "No SSTV header found in file, or detected mode is not supported."
-            )
+        found = deep_search(samples, fs)
+        if not found:
+            self.error.emit("No SSTV image found in file.")
             return
-
-        self.image_complete.emit(result.image, result.mode, result.vis_code)
+        for result in found:
+            self.image_complete.emit(result.image, result.mode, result.vis_code)
 
 
 class OfflineEncodeWorker(QObject):

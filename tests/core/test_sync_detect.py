@@ -175,3 +175,60 @@ def test_few_line_modes_still_lock_at_minus_3_db(mode: Mode, seed: int) -> None:
     noisy = _degrade(audio, -3.0, 20.0, seed)[start : start + 12 * FS]
     lock = detect_line_sync(sstv_bandpass(noisy, FS), FS)
     assert lock is not None and lock.mode == mode and lock.lines <= 15
+
+
+@pytest.mark.parametrize(
+    ("mode", "snr_db", "offset"),
+    [
+        (Mode.MARTIN_M1, -3.0, 0.0),
+        (Mode.MARTIN_M1, -6.0, -40.0),
+        (Mode.SCOTTIE_S1, -6.0, 90.0),
+        (Mode.PD_120, -9.0, 0.0),
+        (Mode.ROBOT_36, -6.0, -40.0),
+    ],
+)
+def test_sync_tone_measurement_is_unbiased_at_low_snr(
+    mode: Mode, snr_db: float, offset: float
+) -> None:
+    """The bandpass skirt tilts the noise under the sync tone's wide lobe.
+
+    Taking the highest bin pulled the offset 10–40 Hz up at −3 to −9 dB,
+    and reading the noise floor as an exponential median put the SNR
+    1.6 dB low. Measured on the exact sync grid, both should be close.
+    """
+    from open_sstv.core.sync_detect import _measure_sync_tone
+
+    spec = MODE_TABLE[mode]
+    audio, syncs = _signal(mode)
+    x = sstv_bandpass(_degrade(audio, snr_db, offset), FS)
+    period = spec.line_time_ms / 1000.0 * FS
+    measured, snr = _measure_sync_tone(x, FS, spec, syncs[0], period, offset)
+    assert abs(measured - offset) < 6.0
+    assert abs(snr - snr_db) < 1.0
+
+
+def _drifted(x: np.ndarray, ppm: float) -> np.ndarray:
+    """Resample ``x`` as a sound card ``ppm`` fast would record it."""
+    from scipy.signal import resample
+
+    return resample(x, int(round(x.size * (1.0 + ppm * 1e-6))))
+
+
+@pytest.mark.parametrize(("mode", "snr_db"), [(Mode.MARTIN_M1, -9.0), (Mode.PD_120, -12.0)])
+def test_deep_fold_finds_what_a_short_window_cannot(mode: Mode, snr_db: float) -> None:
+    """Folding every line, with clock drift, finds the mode 3+ dB deeper."""
+    audio, syncs = _signal(mode)
+    x = sstv_bandpass(_degrade(_drifted(audio, 150.0), snr_db, 30.0, seed=4), FS)
+    body = x[int(syncs[10]) :]
+    assert detect_line_sync(body[: 12 * FS], FS) is None
+    lock = detect_line_sync(body, FS, deep=True)
+    assert lock is not None
+    assert lock.mode == mode
+    assert abs(lock.period / (MODE_TABLE[mode].line_time_ms / 1000.0 * FS) - 1.00015) < 3e-5
+
+
+def test_deep_fold_ignores_noise() -> None:
+    rng = np.random.default_rng(12)
+    for seconds in (30, 120):
+        noise = sstv_bandpass(rng.normal(size=seconds * FS), FS)
+        assert detect_line_sync(noise, FS, deep=True) is None

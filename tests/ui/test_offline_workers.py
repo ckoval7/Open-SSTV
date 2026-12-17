@@ -92,7 +92,7 @@ def test_decode_unsupported_extension_emits_error(
 
 
 def test_decode_no_vis_audio_emits_error(qapp, tmp_path: Path) -> None:
-    """A silent WAV (no SSTV signal) emits 'no header found' via error."""
+    """A silent WAV (no SSTV signal) emits "no image found" via error."""
     silence = np.zeros(48_000, dtype=np.int16)  # 1 s of silence
     wav_path = tmp_path / "silence.wav"
     with wave.open(str(wav_path), "wb") as wav:
@@ -108,7 +108,7 @@ def test_decode_no_vis_audio_emits_error(qapp, tmp_path: Path) -> None:
 
     assert len(log["image_complete"]) == 0
     assert len(log["error"]) == 1
-    assert "No SSTV header" in log["error"][0][0]
+    assert "No SSTV image" in log["error"][0][0]
 
 
 def test_decode_empty_wav_emits_error(qapp, tmp_path: Path) -> None:

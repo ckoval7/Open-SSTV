@@ -153,14 +153,32 @@ identifies the mode from repeated sync pulses.
    Scottie DX has 7 × the period of Robot 36. Prefer a shorter period
    that divides the winning period evenly and retains at least 70 %
    of its contrast.
-4. Refine the phase at full sample rate. Estimate offset and SNR from
-   the averaged spectra of the 1200 Hz sync pulses. Start at the first
-   detected pulse to exclude leading noise. Robot 36 alternates Cr and
-   Cb lines. The separator after luma identifies even lines (1500 Hz)
-   and odd lines (2300 Hz).
+4. Refine the phase at the input sample rate. Start at the first
+   detected pulse to exclude leading noise. For Robot 36, the separator
+   after luma distinguishes even Cr lines (1500 Hz) from odd Cb lines
+   (2300 Hz).
 
-For identical pulse shapes and periods, select the taller mode in each
-pair (Martin M1/M3, M2/M4, Scottie S1/S3, and S2/S4).
+For tuning offset and SNR in a 2500 Hz bandwidth, average the Hann
+periodograms of the 1200 Hz pulses. A short pulse has a main lobe up to
+about ±500 Hz wide. The lower skirt of the bandpass slopes across it.
+At −3 to −9 dB, the highest bin can overestimate the offset by 10–40 Hz.
+
+Estimate the noise spectrum from the filter power response smoothed by
+the window power spectrum. Scale it to the median noise level between
+1750 and 2350 Hz, shifted by the trial offset. The median-to-mean ratio
+is ln 2 for a single periodogram and approaches 1 for hundreds of pulses.
+Dividing by ln 2 in the latter case understates SNR by about 1.6 dB.
+Apply the correction for the number of pulses, subtract the noise
+spectrum, and fit the Hann main lobe. Its centre gives the frequency.
+Use its energy, corrected for filter loss, to estimate SNR.
+
+In tests down to −9 dB, mean SNR error was about 0.5 dB or less.
+Offset errors were typically a few Hz for Scottie S1, PD 120, and
+Robot 36. Martin M1 has a shorter pulse (4.9 ms) and more scatter.
+
+Live sync start selects the taller mode when two modes share the same
+timing (Martin M1/M3, M2/M4, Scottie S1/S3, and S2/S4). Deep search
+can distinguish them by line count in a recording.
 
 In Weak-signal mode, the receive worker uses ``Decoder(sync_start=True)``.
 The live decoder retains 12 s of idle audio, enough for nine Scottie DX
@@ -180,13 +198,149 @@ or a new VIS header starts another image. In the latter case, at least
 8 lines are required. If audio saving is on, the recording accompanies
 the partial image.
 
-If no known header is present, ``decode_wav`` always searches 12 s
-windows. It returns ``None`` if fewer lines remain than the mode requires.
-
 All 488 synthetic cases identified the correct mode across 22 modes,
 three join points, and 20 to −3 dB SNR, on frequency and 90 Hz off.
 None of 200 twelve-second noise windows produced a lock. Lines received
 mid-image matched the quality of the same lines decoded from a VIS start.
+
+## Deep search: every image in a recording
+
+Use Decode Audio on the RX panel or run
+``open-sstv-decode in.wav -o out.png --deep`` to search a saved WAV or
+FLAC file. Both call
+``deep_search(samples, fs, *, cancel=None, denoise=True)``, which returns
+up to 16 ``DeepImage`` results in time order. The default CLI
+path, ``decode_wav``, returns at most one image and requires a full line
+grid. If no known VIS is present, it searches overlapping 12 s windows.
+
+1. Scan the recording with ``detect_vis_afc`` at weak-signal thresholds.
+   For each known VIS code, check for sync in the first 64 lines.
+   The run starting at line zero must reach a significance of 4.5.
+   On air, valid headers at −8 dB SNR in a 2500 Hz bandwidth scored
+   at least 5.8. False starts scored at most 3.3.
+2. Track lines after each confirmed header. Stop at the next confirmed
+   header with the same line timing, as when a station restarts.
+   With different timing, track both transmissions independently.
+   Two stations can overlap.
+3. Search each uncovered interval of at least 10 s with
+   ``detect_line_sync(deep=True)``. Fold all available lines in windows
+   of up to 330 s with 50 % overlap. After each detection, search the
+   remaining audio on either side of the image.
+
+### Clock drift over a long recording
+
+At 100 ppm, the last pulse of a 256-line Martin M1 image falls about
+11 ms from its nominal position. The deep fold searches ±3000 ppm
+around the nominal period P. For n lines, a period step of 1 ms / n
+keeps the timing error near or below 1 ms throughout the window.
+
+For each mode, take the highest score across tuning offsets in each
+1 ms bin. Split the track into blocks of about √n lines. Fold each
+block at coarse periods spaced by 1 ms / √n. For each fine period,
+take the profiles for the nearest coarse period. Shift each profile
+by the difference in periods times the index of the block’s middle
+line. Sum the shifted profiles and divide by n.
+
+At fixed P and search width, the number of fine periods grows with n.
+Folding n lines at each period costs O(n²) per phase. The coarse pass
+uses O(√n) periods for n lines. The fine pass combines O(√n) profiles
+at each of O(n) periods. Together they cost O(n√n) per phase.
+
+The strongest fold must reach 9 scaled median absolute deviations
+above the median. Select the tuning offset with the greatest contrast
+near the peak phase. Refine the period from the phase in each half
+of the buffer. The resulting grid extends across the gap, including
+lines before the point where live reception would lock.
+
+### Image boundaries and row placement
+
+At each predicted pulse, take the highest sync score within ±1.5 ms.
+Subtract the peak in the same window half a line later. This difference
+estimates the evidence for sync on that line.
+
+Find the contiguous run with the largest sum of evidence minus a
+per-line threshold. Start at zero, then repeat twice with the threshold
+set to a quarter of the preceding run’s mean evidence. With a VIS header,
+fix the start at line zero. For a run of L lines, divide the summed
+evidence by √L times the scaled median absolute deviation of all line
+differences. This significance measures the run separately from the
+fold peak. Require at least 8 lines and a significance of 9. Noise
+alone reached about 3, on-air interference 7, and on-air images 11 or more.
+
+Without a header, each boundary requires at least two lines outside
+the run on that side. If both boundaries are visible, select the
+shortest mode with matching timing that fits the line count. Allow
+up to 10 % over its nominal height. This separates Martin M3 and M4
+from M1 and M2, and Scottie S3 and S4 from S1 and S2.
+
+Place the first recovered line at the top. If the recording begins
+mid-image and sync ends within the recording, align the recovered
+lines with the bottom instead. Fill missing rows with black. One
+sync line spans two display rows in PD modes.
+
+### Image restoration
+
+Deep search applies noise reduction to each image by default, after
+determining the line positions and image boundaries. Use
+``--deep --no-denoise`` to keep the same search and use the live
+decoder’s pixel processing. Live reception is unchanged.
+
+1. Estimate SNR from the sync pulses across the image. The VIS header
+   can differ from the image by 10 dB. Use the header SNR if the pulses
+   cannot be measured and a header is available.
+2. Set the demodulator lowpass cutoff from the SNR and pixel duration.
+   Shorter pixels need more bandwidth. On good signals, a wider passband
+   preserves edges, and later filtering reduces the extra noise. For
+   Martin M1 at 15 dB SNR, the cutoff is about 1200 Hz for restoration
+   and 740 Hz for live reception.
+3. For each channel scan, take the median frequency over the middle
+   60 % of each pixel. Keep floating-point values up to 64 levels below
+   black or above white. Clipping to black and white before averaging
+   shifts noisy pixels towards mid-grey.
+4. Apply non-local means to luma and colour differences, with more
+   smoothing on the colour planes. For RGB modes, use an orthonormal
+   transform to separate luma and colour differences. For PD and
+   Robot 36, use Y, Cr, and Cb directly. Estimate relative noise in
+   each row from differences between adjacent pixels along the row.
+   Horizontal edges leave this estimate unchanged. For rows affected
+   by static, give more weight to similar patches in cleaner rows.
+5. Convert to RGB and clip each channel to the black-to-white range.
+
+The gain comes from correlations between nearby pixels, rows, and
+colour channels. With exact line timing and 10 dB SNR, restoration
+increased peak signal-to-noise ratio (PSNR) relative to the source
+image in all 22 modes, typically by 4–8 dB. Strong signals also
+showed no loss of quality in tests with Martin M1, PD 120, and Robot 36.
+
+| Mode | Input SNR | Live PSNR | Restored PSNR |
+| --- | ---: | ---: | ---: |
+| Martin M1 | 10 dB | 21.0 dB | 27.7 dB |
+| Martin M1 | 0 dB | 12.5 dB | 17.2 dB |
+| PD 120 | 10 dB | 16.1 dB | 21.7 dB |
+
+In on-air examples with VIS header SNRs from about −7 to 15 dB,
+text and callsigns were easier to read after restoration. Below
+about −8 dB, images looked smoother but still had blotches.
+
+### Measurements
+
+Synthetic recordings had no VIS header, 80 ppm clock drift, and white
+noise. At 0 and −6 dB SNR in a 2500 Hz bandwidth, tests covered all
+22 modes both on frequency and 90 Hz off. Deep search identified the
+mode and recovered at least 90 % of the lines in all 88 cases.
+
+Across three noise seeds, deep search decoded Robot 36 and Martin M1
+at −9 dB and Scottie S1, PD 120, and PD 290 at −12 dB. Detection varied
+with the noise. The 12 s search generally lost sync below −6 dB for
+Robot 36 and Martin M1 and below −9 dB for Scottie S1 and PD 290.
+The gain was about 3 dB. At these limits, most pixels show noise even
+when the mode is correct. White noise alone produced no images in
+90 s and 240 s recordings.
+
+In one on-air recording, ``decode_wav`` combined two attempts at the
+same transmission into a torn image. Deep search recovered a 22-line
+false start and a separate full image. In another recording, it
+decoded both a Scottie S1 image and an overlapping Martin M2 image.
 
 ## Pixel demodulator
 

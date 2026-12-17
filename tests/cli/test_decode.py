@@ -199,3 +199,54 @@ def test_cli_decodes_stereo_wav(
     rc = decode_main([str(stereo_wav), "-o", str(out)])
     assert rc == 0
     assert out.exists()
+
+
+def _two_images_wav(robot36_wav: Path, tmp_path: Path) -> Path:
+    """The Robot 36 recording twice, with a second of silence between."""
+    with wave.open(str(robot36_wav), "rb") as w:
+        params = w.getparams()
+        frames = w.readframes(w.getnframes())
+    gap = b"\x00\x00" * params.framerate
+    out = tmp_path / "two.wav"
+    with wave.open(str(out), "wb") as w:
+        w.setparams(params)
+        w.writeframes(frames + gap + frames)
+    return out
+
+
+def test_cli_deep_writes_every_image_numbered(
+    robot36_wav: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out.png"
+    rc = decode_main([str(_two_images_wav(robot36_wav, tmp_path)), "-o", str(out), "--deep"])
+    assert rc == 0
+    assert not out.exists()
+    for i in (1, 2):
+        assert Image.open(tmp_path / f"out_{i}.png").size == (320, 240)
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2
+    assert all("mode=robot_36" in line and "complete" in line for line in lines)
+
+
+def test_cli_deep_single_image_keeps_the_output_name(
+    robot36_wav: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "out.png"
+    assert decode_main([str(robot36_wav), "-o", str(out), "--deep", "-q"]) == 0
+    assert out.exists()
+
+
+def test_cli_deep_rejects_silence(tmp_path: Path) -> None:
+    wav = tmp_path / "silence.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(48_000)
+        w.writeframes(np.zeros(48_000, dtype=np.int16).tobytes())
+    assert decode_main([str(wav), "--deep", "-o", str(tmp_path / "o.png")]) == 1
+
+
+def test_cli_deep_no_denoise(robot36_wav: Path, tmp_path: Path) -> None:
+    out = tmp_path / "raw.png"
+    assert decode_main([str(robot36_wav), "-o", str(out), "--deep", "--no-denoise", "-q"]) == 0
+    assert Image.open(out).size == (320, 240)

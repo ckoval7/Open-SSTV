@@ -1,0 +1,548 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Decode complete and partial SSTV images from recorded audio.
+
+Use ``deep_search`` for a full recording. It checks VIS headers and
+searches the remaining audio for line sync. Each ``DeepImage`` includes
+the decoded pixels, timing, and signal measurements.
+
+Public API
+----------
+deep_search(samples, fs, *, cancel=None, denoise=True) -> list[DeepImage]
+DeepImage
+"""
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
+
+import numpy as np
+from PIL import Image
+
+from open_sstv.core.decoder import _PIXEL_DECODERS, _sanitize_audio
+from open_sstv.core.demod import baseband_frequency, demod_bandwidth_for_snr
+from open_sstv.core.dsp_utils import sstv_bandpass as _bandpass
+from open_sstv.core.modes import MODE_TABLE, Mode, ModeSpec, mode_from_vis
+from open_sstv.core.restore import restore_image
+from open_sstv.core.sync import line0_sync_hint
+from open_sstv.core.sync_detect import MIN_LINES, detect_line_sync
+from open_sstv.core.sync_tracker import score_valid_len, sync_score, track_line_starts
+from open_sstv.core.vis import detect_vis_afc
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
+_log = logging.getLogger(__name__)
+
+#: Leader, break, leader and ten bits of a VIS header (s).
+_VIS_S: float = 0.910
+#: Audio kept either side of an image so the filters settle (s).
+_MARGIN_S: float = 1.0
+#: Longest stretch folded at once: just over the longest image (PD 290,
+#: about 290 s). Longer gaps are searched in overlapping windows.
+_WINDOW_S: float = 330.0
+#: Shortest gap worth a deep fold: the fold needs ``MIN_LINES`` + 1 lines
+#: of the slowest mode (Scottie DX, 9.5 s).
+_MIN_GAP_S: float = 10.0
+#: Upper bound on the images returned from one recording.
+_MAX_IMAGES: int = 16
+#: Half-width of the window for each line's sync peak (s). The fold's
+#: grid is within about 1 ms of every sync.
+_PEAK_HALF_S: float = 0.0015
+#: Rounds of ``_extent``'s threshold update, and the share of the mean
+#: evidence inside the run that each line must exceed to extend it. A
+#: quarter keeps most of a gradual fade: rows that are faint but readable
+#: are worth more than a clean edge.
+_EXTENT_ROUNDS: int = 3
+_EXTENT_SHARE: float = 0.25
+#: Lowest significance of an image's sync (``_extent``): the evidence
+#: summed over its lines, in units of its noise. The best run in noise
+#: alone reaches about 3, and interference on air reached 7. Real images
+#: on air scored 11 and up.
+MIN_SYNC_Z: float = 9.0
+#: A header counts only if its first ``_CONFIRM_LINES`` lines carry sync
+#: of at least ``_CONFIRM_Z``. On air, real headers at −8 dB scored 5.8
+#: and up; false starts on noise and interference scored at most 3.3.
+_CONFIRM_LINES: int = 64
+_CONFIRM_Z: float = 4.5
+#: Lines of noise that must precede or follow an image's sync before
+#: its start or end counts as seen.
+_EDGE_LINES: int = 2
+#: A line count at most this fraction above a shorter mode's height
+#: chooses that mode (``_choose_height``). The extent can run a few lines
+#: long at low SNR.
+_HEIGHT_TOL: float = 0.1
+
+#: Line start for rows with no audio: far enough outside any buffer that
+#: the pixel decoders leave the row neutral.
+_NO_LINE: int = -(1 << 40)
+
+
+@dataclass(frozen=True, slots=True)
+class DeepImage:
+    """Store a decoded image and its position in the recording.
+
+    ``image`` contains the full frame with missing rows in black. ``mode``
+    and ``vis_code`` identify the format. ``source`` records how the mode
+    was identified (``"vis"`` for a header or ``"sync"`` for line sync).
+    ``start_s`` is the time in seconds of the first decoded sync pulse.
+    ``first_row`` is the zero-based line index and ``lines`` is the line
+    count. Each PD line spans two display rows. ``complete`` indicates
+    whether the decoded lines cover the frame.
+
+    ``offset_hz`` is the tuning offset in Hz. ``snr_db`` is the SNR in a
+    2500 Hz bandwidth, in dB (NaN if unavailable). ``sync_z`` is the
+    significance of sync over the decoded interval.
+    """
+
+    image: Image.Image
+    mode: Mode
+    vis_code: int
+    source: Literal["vis", "sync"]
+    start_s: float
+    first_row: int
+    lines: int
+    offset_hz: float
+    snr_db: float
+    sync_z: float
+
+    @property
+    def complete(self) -> bool:
+        """Return True if the decoded lines cover the frame from line zero."""
+        return self.first_row == 0 and self.lines >= MODE_TABLE[self.mode].height
+
+
+@dataclass(frozen=True, slots=True)
+class _Vis:
+    end: int
+    mode: Mode
+    code: int
+    offset_hz: float
+    snr_db: float
+
+
+def deep_search(
+    samples: NDArray,
+    fs: int,
+    *,
+    cancel: threading.Event | None = None,
+    denoise: bool = True,
+) -> list[DeepImage]:
+    """Decode up to 16 images and return them in order of first sync.
+
+    Pass mono ``samples`` as a one-dimensional array and ``fs`` in Hz.
+    Set the optional ``cancel`` event to stop after the current search
+    step and keep any results. With ``denoise`` (the default), each image
+    is decoded with ``restore.restore_image``; without it, with the live
+    decoder's pixel path. Return an empty list for empty or multidimensional
+    input, rates below 1000 Hz, or no detections.
+    """
+    arr = np.asarray(samples, dtype=np.float64)
+    if arr.ndim != 1 or arr.size == 0 or fs < 1000:
+        return []
+    arr = _sanitize_audio(arr)
+    filtered = _bandpass(arr, fs)
+
+    def cancelled() -> bool:
+        return cancel is not None and cancel.is_set()
+
+    found: list[DeepImage] = []
+    covered: list[tuple[int, int]] = []
+    # Image content can pass for a header; a real one is followed by sync.
+    headers = [
+        v for v in _all_vis(filtered, fs, cancelled)
+        if not cancelled() and _header_has_sync(arr, fs, v)
+    ]
+    for i, vis in enumerate(headers):
+        if cancelled() or len(found) >= _MAX_IMAGES:
+            return _ordered(found)
+        # A station that restarts sends a header in the same timing; it
+        # ends this image if the sync has not. A header in other timing
+        # may be another station on top of this one, whose sync the
+        # tracker cannot follow, so the extent alone ends the image.
+        limit = arr.size
+        timing = _siblings(MODE_TABLE[vis.mode])
+        later = [h for h in headers[i + 1 :] if MODE_TABLE[h.mode] in timing]
+        if later:
+            limit = max(vis.end, later[0].end - int(_VIS_S * fs))
+        got = _from_vis(arr, fs, vis, limit, denoise, cancelled)
+        if got is not None:
+            found.append(got[0])
+            covered.append(got[1])
+
+    gaps = _gaps(covered, arr.size)
+    min_gap = int(_MIN_GAP_S * fs)
+    while gaps and len(found) < _MAX_IMAGES and not cancelled():
+        lo, hi = gaps.pop(0)
+        if hi - lo < min_gap:
+            continue
+        got = _from_sync(arr, filtered, fs, lo, hi, cancelled, denoise)
+        if got is None:
+            continue
+        found.append(got[0])
+        ilo, ihi = got[1]
+        gaps[:0] = [(lo, max(lo, ilo)), (min(hi, ihi), hi)]
+    return _ordered(found)
+
+
+def _ordered(found: list[DeepImage]) -> list[DeepImage]:
+    return sorted(found, key=lambda d: d.start_s)
+
+
+def _all_vis(filtered: NDArray, fs: int, cancelled: Callable[[], bool]) -> list[_Vis]:
+    """Return known VIS headers in time order from bandpassed ``filtered`` audio.
+
+    ``fs`` is the sample rate in Hz. Stop when ``cancelled()`` returns True.
+    """
+    out: list[_Vis] = []
+    pos = 0
+    keep = int(0.2 * fs)
+    while pos < filtered.size and not cancelled():
+        vis = detect_vis_afc(filtered[pos:], fs, weak_signal=True)
+        if vis is None:
+            break
+        mode = mode_from_vis(vis.code)
+        if mode is None:
+            # Allow a header that overlaps an unknown code's tail.
+            pos += max(1, vis.end - keep)
+            continue
+        out.append(_Vis(pos + vis.end, mode, vis.code, vis.offset_hz, vis.snr_db))
+        pos += vis.end
+    return out
+
+
+def _gaps(covered: list[tuple[int, int]], size: int) -> list[tuple[int, int]]:
+    """Return half-open sample intervals in ``[0, size)`` outside ``covered``."""
+    out: list[tuple[int, int]] = []
+    pos = 0
+    for lo, hi in sorted(covered):
+        if lo > pos:
+            out.append((pos, lo))
+        pos = max(pos, hi)
+    if pos < size:
+        out.append((pos, size))
+    return out
+
+
+def _line_peaks(score: NDArray, positions: NDArray, half: int) -> NDArray:
+    """Return the peak of ``score`` within ``half`` samples of each of the ``positions``.
+
+    Positions are sample indices. Empty windows have a peak of zero.
+    """
+    out = np.zeros(positions.size)
+    for i, p in enumerate(positions):
+        lo, hi = max(0, int(p) - half), min(score.size, int(p) + half + 1)
+        if hi > lo:
+            out[i] = float(score[lo:hi].max())
+    return out
+
+
+def _sync_evidence(
+    score: NDArray, positions: NDArray, period: float, fs: int
+) -> NDArray:
+    """Return the sync peak at each line minus the peak half a period later.
+
+    ``score`` contains sync scores at ``fs`` Hz. ``positions`` gives the
+    expected pulse indices and ``period`` the line spacing, both in samples.
+    """
+    half = int(round(_PEAK_HALF_S * fs))
+    reference = _line_peaks(score, positions + period / 2.0, half)
+    return np.asarray(_line_peaks(score, positions, half) - reference)
+
+
+def _extent(evidence: NDArray, *, anchored: bool) -> tuple[int, int, float] | None:
+    """Find the interval with the largest sum of sync evidence above threshold.
+
+    ``evidence`` contains one value per line. Set ``anchored`` to require
+    a start at line zero. Return ``(start, stop, z)`` with an exclusive
+    stop and sync significance ``z``, or ``None`` for no positive run.
+    """
+    if evidence.size == 0:
+        return None
+    lam = 0.0
+    a = b = 0
+    for _ in range(_EXTENT_ROUNDS):
+        c = np.concatenate(([0.0], np.cumsum(evidence - lam)))
+        if anchored:
+            a, b = 0, int(np.argmax(c[1:])) + 1
+        else:
+            low = np.minimum.accumulate(c)
+            b = int(np.argmax(c - low))
+            a = int(np.argmin(c[: b + 1]))
+        if b <= a:
+            return None
+        mean = float(np.mean(evidence[a:b]))
+        if mean <= 0:
+            return None
+        lam = _EXTENT_SHARE * mean
+    spread = 1.4826 * float(np.median(np.abs(evidence - np.median(evidence))))
+    z = float(np.sum(evidence[a:b])) / ((spread + 1e-12) * np.sqrt(b - a))
+    return a, b, z
+
+
+def _siblings(spec: ModeSpec) -> list[ModeSpec]:
+    """Return modes with the pulse, porch, and line durations in ``spec``, shortest first."""
+    key = (spec.sync_pulse_ms, spec.sync_porch_ms, spec.line_time_ms)
+    same = [
+        s
+        for s in MODE_TABLE.values()
+        if (s.sync_pulse_ms, s.sync_porch_ms, s.line_time_ms) == key
+    ]
+    return sorted(same, key=lambda s: s.height)
+
+
+def _choose_height(spec: ModeSpec, lines: int) -> ModeSpec:
+    """Select a mode from the observed count of ``lines``.
+
+    Return the shortest mode with the timing in ``spec`` that fits the
+    count within 10 %, or ``spec`` if none fits.
+    """
+    for s in _siblings(spec):
+        if lines <= s.height * (1.0 + _HEIGHT_TOL):
+            return s
+    return spec
+
+
+def _render(
+    audio: NDArray,
+    fs: int,
+    spec: ModeSpec,
+    starts: list[int],
+    first_row: int,
+    offset_hz: float,
+    snr_db: float,
+    denoise: bool,
+    cancelled: Callable[[], bool],
+) -> Image.Image | None:
+    """Return a full frame with black rows outside the decoded interval.
+
+    ``audio`` contains mono samples at ``fs`` Hz. ``starts`` gives sample
+    indices for successive lines of ``spec`` from zero-based ``first_row``.
+    ``offset_hz`` is the tuning offset in Hz and ``snr_db`` the SNR in a
+    2500 Hz bandwidth in dB. ``denoise`` selects ``restore_image`` over
+    the live decoder's pixel path. Return ``None`` if decoding fails, is
+    cancelled, or the mode has no pixel decoder.
+    """
+    rows = spec.display_height // spec.height
+    if denoise:
+        pixels = restore_image(
+            audio, fs, spec, starts, offset_hz, snr_db, cancel=cancelled
+        )
+        if pixels is None:
+            return None
+        frame = np.zeros((spec.display_height, spec.width, 3), dtype=np.uint8)
+        top = first_row * rows
+        frame[top : top + pixels.shape[0]] = pixels[: frame.shape[0] - top]
+        return Image.fromarray(frame)
+    decoder = _PIXEL_DECODERS.get(spec.name)
+    if decoder is None:
+        return None
+    inst = baseband_frequency(
+        audio,
+        fs,
+        bandwidth_hz=demod_bandwidth_for_snr(snr_db, spec),
+        offset_hz=offset_hz,
+    )
+    full = [_NO_LINE] * spec.height
+    full[first_row : first_row + len(starts)] = starts
+    image = decoder(inst, fs, spec, full)
+    if image is None:
+        return None
+    rgb = np.array(image)
+    rgb[: first_row * rows] = 0
+    rgb[(first_row + len(starts)) * rows :] = 0
+    return Image.fromarray(rgb)
+
+
+def _vis_lines(
+    arr: NDArray, fs: int, vis: _Vis, limit: int, n_lines: int
+) -> tuple[NDArray, int, list[int], NDArray]:
+    """Track up to ``n_lines`` sync pulses after header ``vis``.
+
+    ``arr`` contains mono audio at ``fs`` Hz. Only include pulses starting
+    before sample ``limit``. Return the audio segment, its starting index
+    in ``arr``, pulse indices within the segment, and per-line evidence.
+    """
+    spec = MODE_TABLE[vis.mode]
+    line = spec.line_time_ms / 1000.0 * fs
+    lo = max(0, vis.end - int((_VIS_S + _MARGIN_S) * fs))
+    hi = min(arr.size, limit + int(_MARGIN_S * fs))
+    audio = arr[lo:hi]
+    filt = _bandpass(audio, fs, vis.offset_hz)
+    score = sync_score(filt, fs, spec.sync_pulse_ms, spec.sync_porch_ms, vis.offset_hz)
+    valid = score_valid_len(filt.size, fs, spec.sync_pulse_ms, spec.sync_porch_ms)
+    starts = track_line_starts(
+        score,
+        fs,
+        line,
+        n_lines,
+        line0_sync_hint(spec, fs, vis.end - lo),
+        refine=True,
+        valid_len=valid,
+    )
+    starts = [s for s in starts if s < limit - lo]
+    evidence = _sync_evidence(score, np.asarray(starts, dtype=float), line, fs)
+    return audio, lo, starts, evidence
+
+
+def _header_has_sync(arr: NDArray, fs: int, vis: _Vis) -> bool:
+    """Return whether sync confirms header ``vis`` in mono samples ``arr`` at ``fs`` Hz."""
+    spec = MODE_TABLE[vis.mode]
+    n = min(_CONFIRM_LINES, spec.height)
+    limit = vis.end + int((n + 2) * spec.line_time_ms / 1000.0 * fs)
+    _, _, starts, evidence = _vis_lines(arr, fs, vis, min(arr.size, limit), n)
+    if len(starts) < MIN_LINES:
+        return False
+    ext = _extent(evidence, anchored=True)
+    ok = ext is not None and ext[2] >= _CONFIRM_Z
+    if not ok:
+        _log.debug("deep search: VIS %s at %.1f s has no line sync", vis.mode.value, vis.end / fs)
+    return ok
+
+
+def _from_vis(
+    arr: NDArray,
+    fs: int,
+    vis: _Vis,
+    limit: int,
+    denoise: bool,
+    cancelled: Callable[[], bool],
+) -> tuple[DeepImage, tuple[int, int]] | None:
+    """Decode the image after header ``vis`` in mono samples ``arr`` at ``fs`` Hz.
+
+    ``limit`` is the exclusive sample limit for line starts. ``denoise``
+    and ``cancelled`` are passed to ``_render``. Return the
+    image and its half-open sample range, or ``None`` for insufficient
+    sync or a failed decode.
+    """
+    spec = MODE_TABLE[vis.mode]
+    line = spec.line_time_ms / 1000.0 * fs
+    audio, lo, starts, evidence = _vis_lines(arr, fs, vis, limit, spec.height)
+    ext = _extent(evidence, anchored=True)
+    if ext is None or ext[1] < MIN_LINES or ext[2] < MIN_SYNC_Z:
+        return None
+    starts = starts[: ext[1]]
+    image = _render(
+        audio, fs, spec, starts, 0, vis.offset_hz, vis.snr_db, denoise, cancelled
+    )
+    if image is None:
+        return None
+    _log.info(
+        "deep search: %s from VIS at %.1f s, %d/%d lines (sync z=%.0f)",
+        vis.mode.value, vis.end / fs, len(starts), spec.height, ext[2],
+    )
+    found = DeepImage(
+        image=image,
+        mode=vis.mode,
+        vis_code=vis.code,
+        source="vis",
+        start_s=(lo + starts[0]) / fs,
+        first_row=0,
+        lines=len(starts),
+        offset_hz=vis.offset_hz,
+        snr_db=vis.snr_db,
+        sync_z=ext[2],
+    )
+    return found, (vis.end - int(_VIS_S * fs), lo + int(starts[-1] + line))
+
+
+def _from_sync(
+    arr: NDArray,
+    filtered: NDArray,
+    fs: int,
+    lo: int,
+    hi: int,
+    cancelled: Callable[[], bool],
+    denoise: bool,
+) -> tuple[DeepImage, tuple[int, int]] | None:
+    """Decode one image by line sync in the sample interval ``[lo, hi)``.
+
+    Pass mono samples ``arr`` and their bandpassed copy ``filtered`` at
+    ``fs`` Hz. ``denoise`` is passed to ``_render``. Return the image and
+    its half-open sample range, or ``None`` if ``cancelled()`` stops the
+    search or no image decodes.
+    """
+    win = int(_WINDOW_S * fs)
+    step = win // 2
+    start = lo
+    lock = None
+    while lock is None:
+        if cancelled():
+            return None
+        lock = detect_line_sync(filtered[start : min(hi, start + win)], fs, deep=True)
+        if lock is not None or start + win >= hi:
+            break
+        start += step
+    if lock is None:
+        return None
+    spec = MODE_TABLE[lock.mode]
+    period = lock.period
+    # Work on the gap plus a margin, in its own coordinates.
+    seg_lo = max(0, lo - int(_MARGIN_S * fs))
+    seg_hi = min(arr.size, hi + int(_MARGIN_S * fs))
+    audio = arr[seg_lo:seg_hi]
+    filt = _bandpass(audio, fs, lock.offset_hz)
+    score = sync_score(filt, fs, spec.sync_pulse_ms, spec.sync_porch_ms, lock.offset_hz)
+    valid = score_valid_len(filt.size, fs, spec.sync_pulse_ms, spec.sync_porch_ms)
+    # Every line of the lock's grid inside the gap, before the lock too.
+    # Line 0 is even (Robot 36 Cr).
+    first = start - seg_lo + lock.first_sync
+    k0 = int(np.ceil((lo - seg_lo - first) / period))
+    k1 = int(np.floor((min(hi - seg_lo, valid) - period - first) / period)) + 1
+    if spec.name == Mode.ROBOT_36 and k0 % 2:
+        k0 += 1
+    if k1 - k0 < MIN_LINES:
+        return None
+    positions = first + np.arange(k0, k1) * period
+    ext = _extent(_sync_evidence(score, positions, period, fs), anchored=False)
+    if ext is None or ext[2] < MIN_SYNC_Z:
+        return None
+    a, b, sync_z = ext
+    if spec.name == Mode.ROBOT_36:
+        a -= a % 2
+        b += (b - a) % 2
+        b = min(b, positions.size)
+    start_seen = a >= _EDGE_LINES
+    end_seen = b <= positions.size - _EDGE_LINES
+    if start_seen and end_seen:
+        spec = _choose_height(spec, b - a)
+    b = min(b, a + spec.height)
+    n = b - a
+    if n < MIN_LINES:
+        return None
+    # A recording that starts partway through an image holds its bottom rows.
+    first_row = spec.height - n if (lo == 0 and not start_seen and end_seen) else 0
+    starts = track_line_starts(
+        score, fs, period, n, float(positions[a]), refine=True, valid_len=valid
+    )
+    if not starts:
+        return None
+    image = _render(
+        audio, fs, spec, starts, first_row, lock.offset_hz, lock.snr_db, denoise, cancelled
+    )
+    if image is None:
+        return None
+    _log.info(
+        "deep search: %s from line sync at %.1f s, rows %d–%d of %d "
+        "(fold z=%.0f, sync z=%.0f, %+.0f Hz)",
+        spec.name.value, (seg_lo + starts[0]) / fs, first_row,
+        first_row + len(starts), spec.height, lock.z, sync_z, lock.offset_hz,
+    )
+    found = DeepImage(
+        image=image,
+        mode=spec.name,
+        vis_code=spec.vis_code,
+        source="sync",
+        start_s=(seg_lo + starts[0]) / fs,
+        first_row=first_row,
+        lines=len(starts),
+        offset_hz=lock.offset_hz,
+        snr_db=lock.snr_db,
+        sync_z=sync_z,
+    )
+    return found, (seg_lo + int(positions[a] - period), seg_lo + int(positions[b - 1] + period))
+
+
+__all__ = ["MIN_SYNC_Z", "DeepImage", "deep_search"]
