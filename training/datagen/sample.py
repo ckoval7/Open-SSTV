@@ -178,6 +178,39 @@ def true_line_starts(x: np.ndarray, mode: str) -> np.ndarray | None:
     return np.asarray(_line_grid(spec, f, GEN_FS, vis.end, vis.offset_hz, refine=True), np.float64)
 
 
+def tap_delays(cfg: ChannelConfig, n: int, ch_seed: int, at: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Power-weighted and dominant multipath delay (GEN_FS samples) at ``at``.
+
+    Rebuilds each tap's fading exactly as ``hfchannel.channel._multipath``
+    draws it (the first of the channel seed's spawned streams), so a label
+    can follow whichever path dominates while the picture fades between
+    them.
+    """
+    from hfchannel.channel import doppler_process
+
+    rng = np.random.default_rng(np.random.SeedSequence(ch_seed).spawn(8)[0])
+    gains = np.array([10 ** (t.gain_db / 20) for t in cfg.taps])
+    gains = gains / np.sqrt(np.sum(gains**2))
+    idx = np.clip(np.nan_to_num(at, nan=0).astype(np.int64), 0, n - 1)
+    pw, dl = [], []
+    for g, tp in zip(gains, cfg.taps, strict=True):
+        if tp.spread_hz > 0:
+            h = doppler_process(n, GEN_FS, tp.spread_hz, rng)
+            if tp.k_db is not None:
+                k = 10 ** (tp.k_db / 10)
+                spec = np.exp(1j * rng.uniform(0, 2 * np.pi))
+                h = np.sqrt(k / (k + 1)) * spec + np.sqrt(1 / (k + 1)) * h
+            p = np.abs(g * h[idx]) ** 2
+        else:
+            p = np.full(idx.size, g * g)
+        pw.append(p)
+        dl.append(round(tp.delay_ms / 1000 * GEN_FS))
+    pw = np.asarray(pw)
+    d = np.asarray(dl, np.float64)
+    centroid = (pw * d[:, None]).sum(0) / (pw.sum(0) + 1e-12)
+    return centroid, d[np.argmax(pw, axis=0)]
+
+
 def make_sample(seed: int, *, with_text: bool = True) -> dict:
     rng = random.Random(seed)
     mode = rng.choices(list(MODE_WEIGHTS), weights=list(MODE_WEIGHTS.values()))[0]
@@ -201,11 +234,15 @@ def make_sample(seed: int, *, with_text: bool = True) -> dict:
     tx = np.concatenate([tx, np.zeros(next_fast_len(tx.size) - tx.size)])
     sig_pow = active_power(x, GEN_FS)
     cfg = random_channel(rng, tx.size / GEN_FS)
-    rx = apply_channel(tx, GEN_FS, cfg, seed=rng.randrange(2**31), signal_power=sig_pow)
+    ch_seed = rng.randrange(2**31)
+    rx = apply_channel(tx, GEN_FS, cfg, seed=ch_seed, signal_power=sig_pow)
 
     if starts is not None:
         starts = _map_through(starts, edits) + lead - cut + rx_delay_samples(cfg, GEN_FS, freq_hz=1200.0)
-        starts = starts * UP
+        c, dom = tap_delays(cfg, tx.size, ch_seed, starts)
+        starts, centroid, dominant = starts * UP, (starts + c) * UP, (starts + dom) * UP
+    else:
+        centroid = dominant = None
     # The channel ends in the receiver's SSB filter, so nothing above GEN_FS/2
     # survives; deliver at the decoder's usual rate.
     rx = resample_poly(rx, UP, 1)
@@ -217,9 +254,11 @@ def make_sample(seed: int, *, with_text: bool = True) -> dict:
         "text": [asdict(t) for t in items],
         "content_has_text": content_has_text,
         "line_starts": starts,
+        "line_starts_centroid": centroid,
+        "line_starts_dominant": dominant,
         "meta": {
             "seed": seed, "mode": mode, "encoder": encoder, "skew_ppm": skew * 1e6,
-            "glitches": meta_edits, "lead": lead * UP, "cut": cut * UP, "snr_db": cfg.snr_db,
+            "channel_seed": ch_seed, "glitches": meta_edits, "lead": lead * UP, "cut": cut * UP, "snr_db": cfg.snr_db,
             "offset_hz": cfg.offset_hz, "drift_hz_per_min": cfg.drift_hz_per_min,
             "taps": [(t.delay_ms, t.gain_db, t.spread_hz) for t in cfg.taps],
             "channel": repr(cfg)[:2000],

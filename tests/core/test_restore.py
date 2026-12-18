@@ -166,3 +166,17 @@ def test_pd_lines_give_two_rows_each() -> None:
     restored = restore_image(audio, FS, MODE_TABLE[Mode.PD_50], grid[:40], 0.0, 20.0)
     assert restored is not None
     assert restored.shape == (80, MODE_TABLE[Mode.PD_50].width, 3)
+
+
+def test_row_check_flags_a_burst_but_not_an_edge() -> None:
+    """A row of static disagrees with both neighbours; the row on either
+    side of a horizontal edge agrees with one of them."""
+    from open_sstv.core.restore import _vertical_ratio  # noqa: PLC0415
+
+    rng = np.random.default_rng(3)
+    x = np.full((40, 64, 1), 60.0) + rng.normal(0, 2.0, (40, 64, 1))
+    x[20:] += 120.0                      # a horizontal edge between rows 19 and 20
+    x[30] += rng.normal(0, 60.0, (64, 1))  # one row of static
+    r = _vertical_ratio(x)
+    assert r[30] > 5.0
+    assert r[19] < 2.0 and r[20] < 2.0

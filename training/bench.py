@@ -251,6 +251,30 @@ def table(docs: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def compare(a: dict, b: dict) -> str:
+    """Per-track, per-variant change from run ``a`` to run ``b`` on shared items."""
+    ka = {(r["track"], r["id"], r["variant"]): r for r in a["results"]}
+    agg: dict = defaultdict(list)
+    for r in b["results"]:
+        k = (r["track"], r["id"], r["variant"])
+        if k not in ka:
+            continue
+        ra = ka[k]
+        pa, pb = ra.get("psnr") or 0.0, r.get("psnr") or 0.0
+        ta, tb = ra.get("text_psnr"), r.get("text_psnr")
+        dt = (tb - ta) if ta is not None and tb is not None else float("nan")
+        agg[(k[0], k[2])].append((pb - pa, dt, ra.get("psnr") is None, r.get("psnr") is None))
+    lines = [f"{a['label']} → {b['label']}",
+             f"{'track':6s} {'variant':13s} {'n':>4s} {'ΔPSNR':>7s} {'worst':>6s} {'best':>6s} {'Δtext':>6s}  fails"]
+    for (tr, v), xs in sorted(agg.items()):
+        d = np.array([x[0] for x in xs])
+        t = np.array([x[1] for x in xs])
+        tm = float(np.nanmean(t)) if np.isfinite(t).any() else float("nan")
+        lines.append(f"{tr:6s} {v:13s} {len(xs):4d} {d.mean():+7.3f} {d.min():+6.2f} {d.max():+6.2f} "
+                     f"{tm:+6.3f}  {sum(x[2] for x in xs)}→{sum(x[3] for x in xs)}")
+    return "\n".join(lines)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -263,10 +287,16 @@ def main() -> None:
     p.add_argument("--label", default=None)
     p = sub.add_parser("table")
     p.add_argument("files", nargs="+")
+    p = sub.add_parser("compare")
+    p.add_argument("a")
+    p.add_argument("b")
     a = ap.parse_args()
 
     if a.cmd == "make-text-corpus":
         make_text_corpus(a.jobs)
+        return
+    if a.cmd == "compare":
+        print(compare(json.loads(Path(a.a).read_text()), json.loads(Path(a.b).read_text())))
         return
     if a.cmd == "table":
         print(table([json.loads(Path(f).read_text()) for f in a.files]))

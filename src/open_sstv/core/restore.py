@@ -173,7 +173,29 @@ def _scan_planes(
     return np.asarray(np.clip((freq - SSTV_BLACK_HZ) * scale, -_CLAMP, 255.0 + _CLAMP))
 
 
-def _row_sigma(x: NDArray) -> NDArray:
+def _vertical_ratio(x: NDArray) -> NDArray:
+    """How much each row disagrees with both neighbours, relative to the image.
+
+    A burst or a mistimed line disagrees with the rows above and below; a
+    horizontal edge disagrees with only one of them. Per pixel, take the
+    smaller of the two one-sided differences, allowing a pixel of diagonal
+    slack, then the row median.
+    """
+    rows = x.shape[0]
+    p = np.pad(x, ((1, 1), (1, 1), (0, 0)), mode="edge")
+    mid = p[1:-1, 1:-1]
+
+    def side(dy: int) -> NDArray:
+        cands = [np.abs(mid - p[1 + dy : 1 + dy + rows, 1 + dx : 1 + dx + x.shape[1]]).sum(-1)
+                 for dx in (-1, 0, 1)]
+        return np.min(cands, axis=0)
+
+    r = np.minimum(side(-1), side(1))
+    level = np.median(r.reshape(rows, -1), axis=1)
+    return level / (float(np.median(level)) + 1e-9)
+
+
+def _row_sigma(x: NDArray, vertical: bool = False) -> NDArray:
     """Return the noise level of each row of planes ``x`` (rows, cols, channels).
 
     The image-wide level comes from vertical second differences, since
@@ -186,6 +208,8 @@ def _row_sigma(x: NDArray) -> NDArray:
     level = float(np.median(np.abs(d))) * 1.4826 / np.sqrt(6.0) + 1e-3
     rough = np.median(np.abs(np.diff(x, axis=1)).reshape(x.shape[0], -1), axis=1)
     ratio = rough / (float(np.median(rough)) + 1e-9)
+    if vertical:
+        ratio = np.maximum(ratio, _vertical_ratio(x))
     return np.asarray(level * np.where(ratio > _ROW_GATE, ratio, 1.0))
 
 
@@ -199,7 +223,7 @@ def _nlm(
     h: float,
     cancelled: Cancel,
     *,
-    search: int = _SEARCH,
+    search: int | tuple[int, int] = _SEARCH,
     guide: NDArray | None = None,
 ) -> NDArray | None:
     """Non-local means over planes ``x`` (rows, cols, channels).
@@ -211,7 +235,8 @@ def _nlm(
     """
     g = x if guide is None else guide
     rows, cols, _ = x.shape
-    s = search
+    sy, sx = (search, search) if isinstance(search, int) else search
+    s = max(sy, sx)
     var = np.repeat((sigma**2)[:, None], cols, axis=1)
     var_patch = _box(var, _PATCH)
     px = np.pad(x, ((s, s), (s, s), (0, 0)), mode="reflect")
@@ -219,10 +244,10 @@ def _nlm(
     pv = np.pad(var, s, mode="reflect")
     num = np.zeros_like(x)
     den = np.zeros((rows, cols))
-    for dy in range(-s, s + 1):
+    for dy in range(-sy, sy + 1):
         if cancelled():
             return None
-        for dx in range(-s, s + 1):
+        for dx in range(-sx, sx + 1):
             win = (slice(s + dy, s + dy + rows), slice(s + dx, s + dx + cols))
             dist = _box(((g - pg[win]) ** 2).sum(axis=-1), _PATCH) / g.shape[-1]
             vq = pv[win]
@@ -233,12 +258,12 @@ def _nlm(
     return num / den[..., None]
 
 
-def _denoise_rgb(planes: NDArray, cancelled: Cancel) -> NDArray | None:
+def _denoise_rgb(planes: NDArray, cancelled: Cancel, vertical: bool = False) -> NDArray | None:
     """Denoise R, G, B planes in a luma / colour-difference basis."""
     x = planes @ _OPPONENT.T
     luma, chroma = x[..., :1], x[..., 1:]
-    s_luma = _row_sigma(luma)
-    s_chroma = _row_sigma(chroma)
+    s_luma = _row_sigma(luma, vertical)
+    s_chroma = _row_sigma(chroma, vertical)
     y = _nlm(luma, s_luma, _LUMA_H, cancelled)
     # Compare colour patches on luma too, scaled to the colour noise level.
     scale = float(np.median(s_chroma) / np.median(s_luma))
@@ -250,12 +275,12 @@ def _denoise_rgb(planes: NDArray, cancelled: Cancel) -> NDArray | None:
 
 
 def _denoise_ycc(
-    y: NDArray, cr: NDArray, cb: NDArray, cancelled: Cancel
+    y: NDArray, cr: NDArray, cb: NDArray, cancelled: Cancel, vertical: bool = False
 ) -> tuple[NDArray, NDArray, NDArray] | None:
     """Denoise a full-height luma plane and half-height Cr, Cb planes."""
-    yd = _nlm(y[..., None], _row_sigma(y[..., None]), _LUMA_H, cancelled)
+    yd = _nlm(y[..., None], _row_sigma(y[..., None], vertical), _LUMA_H, cancelled)
     c = np.stack([cr, cb], axis=-1)
-    cd = _nlm(c, _row_sigma(c), _CHROMA_H, cancelled, search=_HALF_CHROMA_SEARCH)
+    cd = _nlm(c, _row_sigma(c, vertical), _CHROMA_H, cancelled, search=_HALF_CHROMA_SEARCH)
     if yd is None or cd is None:
         return None
     return yd[..., 0], cd[..., 0], cd[..., 1]
@@ -275,6 +300,7 @@ def restore_image(
     snr_db: float,
     *,
     cancel: Cancel | None = None,
+    row_check: bool = True,
 ) -> NDArray[np.uint8] | None:
     """Decode and denoise the lines of one image.
 
@@ -285,7 +311,9 @@ def restore_image(
 
     Return RGB rows ``(lines × rows_per_line, width, 3)``, or ``None`` if
     the mode has no layout, there are fewer than two lines, or ``cancel``
-    returns true.
+    returns true. With ``row_check`` (the default), rows that disagree with
+    both neighbours count as noisier, so the denoiser rebuilds them more
+    from the rows around them.
     """
     cancelled: Cancel = cancel or (lambda: False)
     layout = _layout(spec)
@@ -302,7 +330,7 @@ def restore_image(
     s = np.asarray(starts, dtype=np.float64)
     planes = [_scan_planes(inst, fs, s, o, span, spec.width) for o, span in scans]
     if family == "rgb":
-        rgb = _denoise_rgb(np.stack(planes, axis=-1), cancelled)
+        rgb = _denoise_rgb(np.stack(planes, axis=-1), cancelled, row_check)
     else:
         if family == "pd":
             y0, cr, cb, y1 = planes
@@ -317,7 +345,7 @@ def restore_image(
         if cb.shape[0] < cr.shape[0]:  # odd line count: last Cr row has no Cb partner
             fill = cb[-1:] if cb.shape[0] else np.full_like(cr[:1], centre)
             cb = np.concatenate([cb, fill])
-        ycc = _denoise_ycc(y, cr, cb, cancelled)
+        ycc = _denoise_ycc(y, cr, cb, cancelled, row_check)
         if ycc is None:
             return None
         yd, crd, cbd = ycc

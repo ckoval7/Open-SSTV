@@ -320,6 +320,19 @@ def test_batch_tracking_reacquires_after_replayed_audio() -> None:
     assert float(err[106:].max()) < 4.0
 
 
+def test_batch_tracking_places_lines_right_after_the_jump() -> None:
+    """A jump is accepted a few lines late; batch refinement moves the new
+    segment back to where it began, so no line after it stays on the old
+    timing."""
+    audio, true = _encoder_audio(Mode.ROBOT_36)
+    at = int(true[100]) + 2000
+    rep = int(0.1016 * FS)
+    jumped = np.concatenate([audio[:at], audio[at - rep : at], audio[at:]])
+    shifted = np.asarray(true) + np.where(np.asarray(true) >= at, rep, 0)
+    got = np.asarray(_track(jumped, Mode.ROBOT_36))
+    assert float(np.abs(got - shifted)[101:].max()) < 4.0
+
+
 @pytest.mark.parametrize("missing", [{0}, {1}, {0, 1}])
 def test_missed_leading_syncs_keep_rows_and_parity(missing) -> None:
     """Blank line 0/1 syncs: rows must not shift (Robot 36 even = Cr)."""

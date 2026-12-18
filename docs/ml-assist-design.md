@@ -258,8 +258,8 @@ Run against the baseline (current `restore_image` / `deep_search`):
 ## Layout
 
 ```
-src/open_sstv/core/line_align.py     classical stages 1–4
-src/open_sstv/core/callsign.py       grammar, ITU prefixes
+src/open_sstv/core/text_regions.py   text map (model input)
+src/open_sstv/core/callsign.py       grammar: calls, grids, reports, repairs
 src/open_sstv/ml/runtime.py          NumPy ops + .npz loader
 src/open_sstv/ml/linenet.py          feature extraction + LineNet forward
 src/open_sstv/ml/textnet.py          detector, recognizer, CTC beam
@@ -323,6 +323,49 @@ in CI. CI runs the NumPy side only.
     one full Robot 36 image.
   - After a sender dropout, the tracker stays a full dropout length off for
     several lines.
+
+## Phase 1 results (17 Dec 2026)
+
+Scored with `training/eval_stages.py` (generated shard, exact labels) and
+`training/bench.py` (hfchannel corpus, callsign card, on air).
+
+| stage | result | kept? |
+|---|---|---|
+| Tracker: move each jump boundary back to where the jump began (`LineTracker.backtrack_boundaries`) | glitched samples +1.7 dB; no change elsewhere | yes, always on |
+| Row check: a row that disagrees with both neighbours counts as noisier in NLM (`restore._vertical_ratio`) | +0.3 dB on generated data, gains in every SNR band; corpus +0.16, on air +0.18 (12/12 improved), card +0.16 | yes, `row_check=True` by default |
+| Image-domain line alignment (gradient correlation against the neighbours' average) | −0.07 dB: the tracker is already sub-pixel (p90 0.4–0.9 px below 20 dB) | removed |
+| Text-aware denoising (tall NLM search inside text) | ±0.0 dB | removed |
+| Wider demodulator inside text | −0.6 dB: the bandwidth table is already well tuned | removed |
+| Text map (`text_regions.text_map`) | 40 % recall, 16 % false positives | kept as a model input |
+| Callsign grammar (`callsign.py`) | parses every on-air call and 20,000 generated ones; rejects grids, reports and words | yes; it also caught a generator bug (`KL73BP`) |
+
+**Multipath timing is LineNet's first target.** On two-path channels the
+tracker locks to the first-arriving path. FM capture makes the picture
+follow whichever path is stronger at that moment. Decoding 453 multipath
+samples with oracle timings (`training/oracle_timing.py`):
+
+| second path dominates | n | tracker | first path | centroid | dominant path |
+|---|---|---|---|---|---|
+| <5 % of lines | 28 | 18.50 | 18.58 | 17.86 | 18.58 |
+| 5–30 % | 266 | 17.66 | 17.93 | 17.49 | **18.18** |
+| >30 % | 159 | 16.58 | 16.55 | 16.83 | **17.42** |
+
+Per-line dominant-path timing is worth +0.5 to +0.85 dB on multipath
+channels, which is most of real HF. The sync pulse (5–20 ms) is longer
+than the path spread (0.2–7 ms), so classical peak picking can't separate
+the two paths. The generator now writes `line_starts_dominant` (and
+`line_starts_centroid`) from the channel's own tap fading, and LineNet's Δt
+head is trained on the dominant label.
+
+Text legibility: the denoiser's text-box PSNR runs 4–5 dB below the
+whole-image figure. No classical knob helped, so it's left to the models
+(per-region bandwidth and denoise strength, and candidate ranking by the
+TextNet critic).
+
+Still open: the real-noise bank. Phase 1 changes the plan for real-
+recording timing labels: with the tracker sub-pixel and multipath the real
+error, an image-based timing oracle adds little, so real WAVs are used for
+end-to-end scoring and for fine-tuning against image quality.
 
 ## Phases
 

@@ -54,6 +54,16 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Fewer misplaced lines after a sender audio dropout.** When the
+  sending station's sound card skips or repeats audio, Decode Audio and
+  `--deep` now put the lines right after the jump in the right place,
+  instead of leaving several of them torn. In simulated transmissions
+  with dropouts, images improved by about 1.7 dB PSNR.
+- **Static crashes clean up better in Decode Audio.** Noise reduction
+  now recognizes a line that doesn't match the lines above and below it,
+  such as one hit by a static crash, and rebuilds it more from its
+  neighbours. Images improved by about 0.2–0.3 dB PSNR, in simulated HF
+  conditions and in 12 of 12 on-air recordings.
 - **Tuning and SNR when joining an image.** At −3 to −9 dB SNR in a
   2500 Hz bandwidth, sync start overestimated the tuning offset by
   10–40 Hz and underestimated SNR by about 1.6 dB. In tests, the

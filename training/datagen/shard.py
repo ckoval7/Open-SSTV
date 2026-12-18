@@ -25,7 +25,9 @@ def _write(args: tuple[int, str]) -> tuple[int, float, float]:
     d = make_sample(seed)
     rx = np.clip(d["rx"] * 32767.0, -32768, 32767).astype(np.int16)
     ls = d["line_starts"] if d["line_starts"] is not None else np.zeros(0)
-    np.savez_compressed(Path(out) / f"{seed}.npz", rx=rx, clean=d["clean"], line_starts=ls)
+    extra = {k: (d[k] if d[k] is not None else np.zeros(0))
+             for k in ("line_starts_centroid", "line_starts_dominant")}
+    np.savez_compressed(Path(out) / f"{seed}.npz", rx=rx, clean=d["clean"], line_starts=ls, **extra)
     (Path(out) / f"{seed}.json").write_text(json.dumps(
         {"text": d["text"], "content_has_text": d["content_has_text"], "meta": d["meta"], "fs": d["fs"]},
         default=float))

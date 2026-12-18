@@ -134,6 +134,12 @@ _JUMP_MARGIN: float = 0.3
 #: Offsets are read in ``[−_JUMP_EARLY, 1 − _JUMP_EARLY)`` periods.
 _JUMP_EARLY: float = 0.25
 
+#: Batch refinement moves a segment start back over at most this many
+#: lines, while each one's sync is this much stronger (contrast) at the
+#: new segment's position than at the old one's.
+_BACKTRACK_MAX: int = _JUMP_LINES + 3
+_BACKTRACK_MARGIN: float = 0.2
+
 #: End of a buffer (seconds) whose score is not yet final: the
 #: bandpass (``sosfiltfilt``) and Hilbert transform both see the buffer
 #: edge, and their transients reach ~5 ms back from it.
@@ -491,6 +497,34 @@ class LineTracker:
         seg.slope_fitted = seg.slope_fitted or fitted
         self._sigma = sigma
 
+    def backtrack_boundaries(self, score: NDArray, limit: int) -> None:
+        """Move each segment start back to where its timing actually began.
+
+        A jump is only accepted ``_JUMP_LINES`` lines after it happens, so
+        those lines are left on the old timing. In batch refinement, walk
+        back from each boundary while the line's sync fits the new segment
+        clearly better than the old one: a peak at the new position with
+        ``_BACKTRACK_MARGIN`` more contrast than at the old.
+        """
+        half = int(np.ceil(self._base))
+        for i in range(1, len(self._segments)):
+            new, old = self._segments[i], self._segments[i - 1]
+            floor = old.k_start + 1
+            k = new.k_start - 1
+            while k >= floor and new.k_start - k <= _BACKTRACK_MAX:
+                pn, pold = new.a + new.b * k, old.a + old.b * k
+                if abs(pn - pold) <= 2 * half:
+                    break
+                cn, co = int(round(pn)), int(round(pold))
+                if cn - half < 0 or co - half < 0 or cn + half + 1 > limit or co + half + 1 > limit:
+                    break
+                _, qn = locate_peak(score, cn - half, cn + half + 1)
+                _, qo = locate_peak(score, co - half, co + half + 1)
+                if qn < qo + _BACKTRACK_MARGIN:
+                    break
+                new.k_start = k
+                k -= 1
+
     def reobserve_all(self, obs: list[tuple[int, float, float]]) -> None:
         """Replace every observation and refit each segment (batch refine)."""
         self._k = [o[0] for o in obs]
@@ -559,6 +593,7 @@ def track_line_starts(
         committed.append(tr.position(k))
     if not refine or len(committed) < _ACQUIRE_LINES:
         return [int(round(p)) for p in committed]
+    tr.backtrack_boundaries(final, limit)
     half = int(np.ceil(tr.base_half_window))
     obs: list[tuple[int, float, float]] = []
     for k in range(len(committed)):

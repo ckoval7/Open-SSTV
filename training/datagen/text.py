@@ -88,7 +88,8 @@ _WORDS = (
 
 def callsign(rng: random.Random) -> str:
     p = rng.choice(_PREFIXES)
-    digit = str(rng.randint(0, 9))
+    # Prefixes such as KL7, HB9 or 9M2 already carry the call-area digit.
+    digit = "" if p[-1].isdigit() else str(rng.randint(0, 9))
     n = rng.choices([1, 2, 3], weights=[1, 4, 5])[0]
     if p in ("K", "W", "N") and rng.random() < 0.5:
         n = rng.choice([2, 3])
