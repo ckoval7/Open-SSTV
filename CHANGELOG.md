@@ -46,8 +46,11 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   recordings whose picture didn't decode. In 200 on-air recordings, it
   read trusted IDs after 15 of 166 decoded images, from 11 stations. On
   the HF channel simulator (21 channel types, −5 to 20 dB SNR, 840
-  trials), it read a trusted FSK ID in 65 % of trials, with 1 wrong. CW
-  IDs on fading paths are often too broken to trust and aren't shown.
+  trials), it read a trusted FSK ID in 65 % of trials, with 1 wrong, and
+  a trusted CW ID in 12 %, with none wrong. CW is read on a fixed grid of
+  Morse units, which on a steady path reads every CW ID from 0 dB SNR. A
+  CW callsign is trusted only when its marks are steady, so on fading
+  paths most CW reads aren't trusted and aren't shown.
 
 ### Changed
 

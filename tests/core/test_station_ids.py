@@ -184,9 +184,32 @@ def test_a_faded_fsk_frame_is_a_hint() -> None:
     assert callsigns([sid], trusted_only=False) == ["K3ABC"]
 
 
-def test_trust_follows_cw_quality() -> None:
-    from open_sstv.core.station_id import CW_TRUSTED
+def test_a_steady_cw_id_is_trusted() -> None:
+    x = np.concatenate((_picture(4.0), _gap(0.5), _cw("DE K3ABC K", 20, 800), _gap(2)))
+    (sid,) = find_station_ids(_noise(x, 15.0), FS, after_s=4.0)
+    assert (sid.call, sid.trusted) == ("K3ABC", True)
+    assert type(sid.trusted) is bool  # plain bool: it goes to Qt signals and JSON
+    assert sid.confidence > 0.8
 
-    x = np.concatenate((_picture(4.0), _gap(0.5), _cw("DE K3ABC", 20, 800), _gap(2)))
-    (sid,) = find_station_ids(_noise(x, 25.0), FS, after_s=4.0)
-    assert sid.trusted == (sid.confidence >= CW_TRUSTED)
+
+def test_a_faded_cw_id_is_a_hint() -> None:
+    """A mark of the call 10 dB down (a fade): read, maybe, but not trusted."""
+    cw = _cw("DE K3ABC", 20, 800)
+    unit = int(1.2 / 20 * FS)
+    # "DE " is 7+3+1 +7 units = 18 units; K is -.- : fade its middle dot.
+    a = (18 + 4) * unit
+    cw[a : a + unit] *= 0.3
+    x = np.concatenate((_picture(4.0), _gap(0.5), cw, _gap(2)))
+    ids = find_station_ids(_noise(x, 25.0), FS, after_s=4.0)
+    assert all(not s.trusted for s in ids)
+
+
+def test_cw_reads_through_slow_fading() -> None:
+    """The grid decoder keeps marks a slow fade weakens (a 0.5 Hz swell, 6 dB deep)."""
+    cw = _cw("DE VE3XYZ", 25, 900)
+    t = np.arange(cw.size) / FS
+    cw = cw * (0.5 + 0.5 * (0.5 + 0.5 * np.cos(2 * np.pi * 0.5 * t)))
+    x = np.concatenate((_picture(4.0), _gap(0.5), cw, _gap(2)))
+    got = decode_cwid(_noise(x, 15.0), FS, start_s=4.0)
+    assert got is not None
+    assert got.calls == ("VE3XYZ",)

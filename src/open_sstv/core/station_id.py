@@ -35,8 +35,6 @@ from open_sstv.core.fskid import FskId, decode_fskid
 #: How long after a picture to look for an ID. A CW ID of "DE" and a
 #: six-character call at 12 WPM takes about 9 s; an FSK ID about 2 s.
 LISTEN_S = 20.0
-#: CW reads at or above this quality are trusted (see the module notes).
-CW_TRUSTED = 0.8
 #: FSK frames with more weak bits than this are hints.
 FSK_MAX_WEAK_BITS = 1
 #: An ID can begin before the estimated end of the picture: a picture found
@@ -48,8 +46,8 @@ _LEAD_S = 1.5
 class StationId:
     """One ID: ``kind`` (``"fsk"`` or ``"cw"``), the ``text`` read, the
     ``calls`` in it, where it is (``start_s``, ``end_s``), a
-    ``confidence`` (FSK: the frame score, 0.72 and up; CW: the reading's
-    quality, 0.6 to 1) and whether it is ``trusted`` (see the module
+    ``confidence`` (FSK: the frame score, 0.72 and up; CW: the calls'
+    steadiness, 0 to 1) and whether it is ``trusted`` (see the module
     notes)."""
 
     kind: Literal["fsk", "cw"]
@@ -89,8 +87,8 @@ def find_station_ids(samples: NDArray, fs: int, *, after_s: float,
     cw_from = max([after_s] + [s.end_s for s in out])
     cw = decode_cwid(x, fs, start_s=cw_from, end_s=end)
     if cw is not None and cw.calls:
-        out.append(StationId("cw", cw.text, cw.calls, cw.start_s, cw.end_s, cw.quality,
-                             cw.quality >= CW_TRUSTED))
+        out.append(StationId("cw", cw.text, cw.calls, cw.start_s, cw.end_s, cw.steadiness,
+                             cw.trusted))
     return out
 
 
@@ -125,5 +123,5 @@ def callsigns(ids: list[StationId] | tuple[StationId, ...], *,
     return seen
 
 
-__all__ = ["CW_TRUSTED", "FSK_MAX_WEAK_BITS", "LISTEN_S", "StationId", "callsigns",
+__all__ = ["FSK_MAX_WEAK_BITS", "LISTEN_S", "StationId", "callsigns",
            "find_station_ids", "scan_fsk_ids"]

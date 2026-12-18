@@ -137,11 +137,12 @@ TX-side CW ID was also listed here; it exists (`cw_id_enabled`,
 
 ### Still open
 
-- **CW through fading.** Fading chops marks and merges spaces into other
-  letters while the timing still fits whole Morse units, so most CW reads
-  on fading paths are only hints, not shown as the sender's call. A
-  decoder that rides the fades without reading noise as marks between
-  words would make CW IDs useful on HF.
+- **CW through deeper fading.** CW is decoded on a fixed grid of Morse
+  units, and a callsign is trusted only when its marks are steady. A mark
+  a fade swallows completely reads, confidently, as a space, so on fading
+  paths most CW reads are only hints. Using the fading's continuity
+  across marks, or a callsign grammar inside the search, could recover
+  some of them.
 - **Auto-logged rows.** "Log QSOs silently" saves the row when the image
   completes, before the ID arrives. Fill the callsign in afterwards when
   the row's callsign is still empty.

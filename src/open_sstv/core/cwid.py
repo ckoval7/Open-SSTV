@@ -9,16 +9,33 @@ in the audio that follows a picture:
    across frequency so that crashes and other broadband noise cancel. The
    ID is the frequency whose level swings most between key-down and
    key-up.
-2. **Timing.** The tone's envelope, thresholded with hysteresis into
-   marks and spaces. The Morse unit is the one that best explains every
-   run length as 1 or 3 units (marks) or 1, 3 or 7 units (spaces), so the
-   sending speed is measured, not assumed.
-3. **Text.** Marks become dots and dashes, spaces split characters and
-   words, and the table in ``core.cw`` turns them into text.
+2. **Extent and speed.** The tone's envelope, thresholded into marks and
+   spaces, gives where the keying starts and ends and a first Morse unit
+   (the one that best explains the run lengths).
+3. **Grid.** Software keys CW IDs with exact timing, so the whole ID sits
+   on one grid of Morse units. The unit (within 4 %) and the grid's phase
+   are the ones that put the most energy into whole cells. Each cell gets
+   a log-likelihood ratio, key-down against key-up, from its coherent tone
+   amplitude and the key-down level near it, re-estimated from the decoded
+   marks over a few passes.
+4. **Text.** Dynamic programming picks the stream of Morse characters (3
+   key-up units inside a word, 7 or more between words) that best explains
+   the cells.
 
 A neighbour on CW is not an ID: the tone must start within
-``max_delay_s`` of where the search starts and must not have been keyed
-in the seconds before it, when the picture was still being sent.
+``max_delay_s`` of where the search starts, must not have been keyed in
+the seconds before it, when the picture was still being sent, and must be
+within 12 dB of the picture's level.
+
+**Trust.** A fade that swallows a mark is read, confidently, as a space,
+so no per-cell confidence flags it. What does is the channel: on a steady
+path the marks of a callsign have about the same amplitude. A call is
+``trusted`` when its weakest mark is at least ``STEADY`` of its median one,
+no key-up cell inside it holds more than ``MAX_LEAK`` of a mark, and every
+other word of the ID is a callsign or a usual ID word (``DE``,
+``K``, ``73``...), since a fade inside a call splits it into a fragment
+and a stray letter. Scored on every hfchannel preset (840 IDs, -5 to
+20 dB, ``training/eval_station_ids.py``): 95 trusted reads, none wrong.
 """
 from __future__ import annotations
 
@@ -40,27 +57,30 @@ _FMIN, _FMAX = 300.0, 2700.0
 _WPM_RANGE = (8.0, 45.0)
 _MIN_CONTRAST_DB = 10.0  # key-down over key-up, in the whitened spectrum
 _BEFORE_S = 2.0  # look this far before ``start_s`` for an earlier keyed tone
-#: Calibrated on 600 synthetic IDs (12-35 WPM, 400-2400 Hz, -6 to 25 dB, with
-#: crashes and CW neighbours) and 600 stretches with no ID: at 0.6, 93 % of
-#: IDs are read right and 1 % wrong (all below -4 dB); noise, crashes and
-#: picture audio read as gibberish of quality 0.14 at most.
-MIN_QUALITY = 0.6
 #: An ID comes from the picture's transmitter: its tone is within this much
 #: of the picture's level. A weaker CW signal is a neighbour.
 _MAX_BELOW_PICTURE_DB = 12.0
-
-_FROM_MORSE = {v: k for k, v in _MORSE_TABLE.items()}
+#: A call is trusted when its weakest mark is at least this share of its
+#: median mark (above the key-up level). See the module notes.
+STEADY = 0.8
+#: ... and no key-up cell inside it holds more than this share of the median
+#: mark: a mark faded part way still leaves that much behind.
+MAX_LEAK = 0.25
+#: Words an ID may hold besides callsigns.
+ID_WORDS = frozenset({"DE", "K", "KN", "SK", "AR", "BK", "73", "TU", "CQ", "QRZ", "SSTV", "PSE",
+                      "TNX", "ES", "R", "QSL"})
 
 
 @dataclass(frozen=True, slots=True)
 class CwId:
     """A decoded CW ID.
 
-    ``text`` is everything read (``?`` for an unknown character) and
-    ``calls`` the callsigns in it. ``start_s`` and ``end_s`` bound the
-    keying, ``freq_hz`` is the tone and ``wpm`` the measured speed.
-    ``quality`` (0 to 1) is how well the run lengths fit whole Morse
-    units and how much of the text is known characters.
+    ``text`` is everything read and ``calls`` the callsigns in it.
+    ``start_s`` and ``end_s`` bound the keying, ``freq_hz`` is the tone and
+    ``wpm`` the measured speed. ``steadiness`` is the weakest call's
+    weakest mark over its median mark (0 to 1; 0 without a call), and
+    ``trusted`` says whether the calls can be shown as the sender's (see
+    the module notes).
     """
 
     text: str
@@ -69,7 +89,8 @@ class CwId:
     end_s: float
     freq_hz: float
     wpm: float
-    quality: float
+    steadiness: float
+    trusted: bool
 
 
 def _resample(x: NDArray, fs: int) -> NDArray[np.float64]:
@@ -116,24 +137,6 @@ def _clean(runs: list[tuple[bool, int]], short: float) -> list[tuple[bool, int]]
     return out
 
 
-def _decode_runs(runs: list[tuple[bool, int]], u: float) -> str:
-    text, sym = "", ""
-    for s, n in runs:
-        if s:
-            sym += "." if n < 2 * u else "-"
-            continue
-        if n < 2 * u:
-            continue
-        if sym:
-            text += _FROM_MORSE.get(sym, "?")
-            sym = ""
-        if n >= 5 * u:
-            text += " "
-    if sym:
-        text += _FROM_MORSE.get(sym, "?")
-    return " ".join(text.split())
-
-
 def _key(c: NDArray, lo: float, start_s: float, max_delay_s: float,
          w: int) -> tuple[list[tuple[bool, int]], float, float] | None:
     """Key-down runs (1 ms steps) from the tone's running sum ``c``, smoothed over ``w`` samples.
@@ -166,15 +169,204 @@ def _key(c: NDArray, lo: float, start_s: float, max_delay_s: float,
     return _runs(on[a : b + 1]), float(env_t[a]), float(env_t[b])
 
 
+# --- decoding on a fixed unit grid -------------------------------------------
+#
+# Software keys CW IDs (MMSSTV, QSSTV, Open-SSTV) with exact timing, so the
+# whole ID sits on one grid of Morse units. Each grid cell gets a
+# log-likelihood ratio (key down against key up) from its coherent tone
+# amplitude, judged against the key-down level near it; a fade makes cells
+# uncertain instead of turning marks into spaces. Dynamic programming then
+# picks the stream of valid characters (3-unit gaps inside a word, 7 or more
+# between words) that best explains the cells.
+
+_PATTERNS: dict[str, NDArray[np.int8]] = {}
+for _ch, _code in _MORSE_TABLE.items():
+    _cells: list[int] = []
+    for _i, _el in enumerate(_code):
+        if _i:
+            _cells.append(0)
+        _cells += [1] * (3 if _el == "-" else 1)
+    _PATTERNS[_ch] = np.array(_cells, np.int8)
+_CHARS = list(_PATTERNS)
+_UNIT_STEPS = np.linspace(-0.04, 0.04, 17)  # unit refinements tried, as a fraction
+_PHASES = 8  # grid phases tried per unit
+_LEVEL_SPAN_S = 0.6  # the key-down level is the median of marks within this
+_GRID_PASSES = 3
+
+
+def _cells(c: NDArray, start: float, unit: float, n: int) -> NDArray[np.float64]:
+    """Mean coherent tone amplitude over the middle 80 % of ``n`` cells from ``start`` (samples)."""
+    a = np.round(start + (np.arange(n) + 0.1) * unit).astype(int)
+    b = np.round(start + (np.arange(n) + 0.9) * unit).astype(int)
+    a = np.clip(a, 0, c.size - 1)
+    b = np.clip(b, 0, c.size - 1)
+    return np.abs(c[b] - c[a]) / np.maximum(b - a, 1)
+
+
+def _char_scores(llr: NDArray) -> dict[str, NDArray[np.float64]]:
+    """For each character, the sum of the LLRs of its key-down cells if it starts at each cell."""
+    n = llr.size
+    out = {}
+    for ch, pat in _PATTERNS.items():
+        m = pat.size
+        sc = np.full(n + 1, -np.inf)
+        if m <= n:
+            tot = np.zeros(n - m + 1)
+            for o in np.flatnonzero(pat):
+                tot += llr[o : o + n - m + 1]
+            sc[: n - m + 1] = tot
+        out[ch] = sc
+    return out
+
+
+def _dp(llr: NDArray) -> tuple[float, list[tuple[int, str]]]:
+    """Best character stream for the cell LLRs: (score, [(start cell, character or " ")]).
+
+    Key-up cells cost nothing, so a stream may begin and end anywhere;
+    characters follow each other after exactly 3 key-up cells, or after 7
+    or more (a word gap, written as a space).
+    """
+    n = llr.size
+    sc = _char_scores(llr)
+    end = np.full(n + 1, -np.inf)  # best score with a character ending just before cell i
+    end_from: list[tuple[int, str] | None] = [None] * (n + 1)
+    free = np.zeros(n + 1)  # best score in key-up after a word gap (or before anything)
+    free_from = np.full(n + 1, -1)  # the character end that gap follows; -1: none
+    for i in range(n + 1):
+        if i:
+            free[i], free_from[i] = free[i - 1], free_from[i - 1]
+        if i >= 7 and end[i - 7] > free[i]:
+            free[i], free_from[i] = end[i - 7], i - 7
+        best, kind = free[i], "w"
+        if i >= 3 and end[i - 3] > best:
+            best, kind = end[i - 3], "c"
+        if i == n:
+            break
+        for ch in _CHARS:
+            v = sc[ch][i]
+            if v == -np.inf:
+                continue
+            e = i + _PATTERNS[ch].size
+            if best + v > end[e]:
+                end[e] = best + v
+                # Remember how this character was reached: after a char gap
+                # (the previous end) or a word gap (``free_from``).
+                end_from[e] = (i, ch if kind == "c" else ch + "\0")
+    e = int(np.argmax(end))
+    score = float(end[e]) if np.isfinite(end[e]) else 0.0
+    out: list[tuple[int, str]] = []
+    while end_from[e] is not None:
+        i, tag = end_from[e]  # type: ignore[misc]
+        ch = tag.rstrip("\0")
+        out.append((i, ch))
+        if tag.endswith("\0"):  # after a word gap
+            prev = int(free_from[i])
+            if prev < 0:
+                break
+            out.append((prev, " "))
+            e = prev
+        else:
+            e = i - 3
+    out.reverse()
+    return score, out
+
+
+def _grid_decode(c: NDArray, a: int, b: int,
+                 unit0: float) -> tuple[list[tuple[str, float, float]], float] | None:
+    """Decode the keying between samples ``a`` and ``b`` on a unit grid.
+
+    ``c`` is the running sum of the audio mixed down by the tone, and
+    ``unit0`` the first estimate of the unit in samples. Returns the words
+    read, each with its steadiness (weakest mark over the median one) and
+    leak (loudest key-up cell inside it over the median mark), and the unit
+    in samples, or ``None``.
+    """
+    span = b - a
+    best: tuple[float, float, float] | None = None
+    for f in _UNIT_STEPS:
+        u = unit0 * (1 + f)
+        n = int(span / u) + 4
+        for ph in range(_PHASES):
+            s0 = a - 2 * u + ph * u / _PHASES
+            e = _cells(c, s0, u, n)
+            # On the right grid each mark fills whole cells; off it, a mark
+            # splits across two, and (a/2)^2 + (a/2)^2 is half of a^2.
+            fit = float(np.sum(e**2) / n * (b - a) / (n * u))
+            if best is None or fit > best[0]:
+                best = (fit, u, s0)
+    if best is None:
+        return None
+    _, u, s0 = best
+    n = int(span / u) + 4
+    e = _cells(c, s0, u, n)
+    # Key-up level and spread from the quieter cells; key-down level local.
+    noise = float(np.percentile(e, 25))
+    sigma = float(np.std(e[e <= np.percentile(e, 50)])) + 1e-12
+    on_cells = e >= (noise + np.percentile(e, 90)) / 2
+    span_cells = max(3, int(_LEVEL_SPAN_S * _FS / u))
+    out: list[tuple[int, str]] = []
+    llr = np.zeros(n)
+    for _ in range(_GRID_PASSES):
+        idx = np.flatnonzero(on_cells)
+        if idx.size == 0:
+            return None
+        level = np.empty(n)
+        for j in range(n):
+            near = idx[np.abs(idx - j) <= span_cells]
+            if near.size == 0:
+                near = idx[np.argsort(np.abs(idx - j))[:3]]
+            level[j] = np.median(e[near])
+        level = np.maximum(level, noise + sigma)
+        # Gaussian amplitudes around the key-up and key-down levels.
+        llr = (level - noise) * (e - (level + noise) / 2) / sigma**2
+        _, out = _dp(llr)
+        on_cells = np.zeros(n, bool)
+        for i, ch in out:
+            if ch != " ":
+                on_cells[i : i + _PATTERNS[ch].size] |= _PATTERNS[ch].astype(bool)
+    if not out:
+        return None
+    # Each word's marks, for steadiness, and its key-up cells, for leaks:
+    # mean cell amplitude above key-up.
+    words: list[tuple[str, float, float]] = []
+    cur: list[tuple[int, str]] = []
+    for item in [*out, (n, " ")]:
+        if item[1] != " ":
+            cur.append(item)
+            continue
+        if cur:
+            marks: list[float] = []
+            gaps: list[float] = []
+            for n_ch, (i0, ch) in enumerate(cur):
+                pat = _PATTERNS[ch]
+                if n_ch:  # the 3 key-up cells before this character
+                    gaps += list(e[i0 - 3 : i0] - noise)
+                k = 0
+                while k < pat.size:
+                    if not pat[k]:
+                        gaps.append(float(e[i0 + k] - noise))
+                        k += 1
+                        continue
+                    r = k
+                    while r < pat.size and pat[r]:
+                        r += 1
+                    marks.append(float(e[i0 + k : i0 + r].mean() - noise))
+                    k = r
+            med = float(np.median(marks))
+            words.append(("".join(ch for _, ch in cur),
+                          min(marks) / med if med > 0 else 0.0,
+                          max(gaps, default=0.0) / med if med > 0 else 1.0))
+        cur = []
+    return words, u
 def decode_cwid(samples: NDArray, fs: int, *, start_s: float = 0.0, end_s: float | None = None,
-                max_delay_s: float = 2.5, min_quality: float = MIN_QUALITY) -> CwId | None:
+                max_delay_s: float = 2.5) -> CwId | None:
     """Read a CW ID that starts within ``max_delay_s`` of ``start_s``.
 
     ``samples`` is mono audio at ``fs`` Hz; ``start_s`` is where the
     picture ended and ``end_s`` bounds the search (default: the end of
-    ``samples``). Returns ``None`` when there is no keyed tone, when it was
-    already keyed before ``start_s``, or when the reading's quality is
-    under ``min_quality``.
+    ``samples``). Returns ``None`` when there is no keyed tone, or when it
+    was already keyed before ``start_s`` or is much weaker than the picture
+    (a neighbour).
     """
     x = np.asarray(samples)
     if x.ndim != 1 or fs < 1000:
@@ -226,31 +418,30 @@ def decode_cwid(samples: NDArray, fs: int, *, start_s: float = 0.0, end_s: float
         if 10 * np.log10(cw_pow / pic_pow) < -_MAX_BELOW_PICTURE_DB:
             return None  # much weaker than the picture: someone else
 
-    # Envelope at the tone, 1 ms steps: first smoothed over 8 ms to measure
-    # the speed, then over half a unit, which is close to a matched filter.
+    # Where the keying starts and ends, and a first unit, from the envelope
+    # thresholded into runs; then the grid decode.
     z1 = y * np.exp(-2j * np.pi * freq * np.arange(y.size) / _FS)
     c = np.concatenate([[0], np.cumsum(z1)])
     got = _key(c, lo, start_s, max_delay_s, 64)
     if got is None:
         return None
     runs, a_t, b_t = got
-    u, _ = _fit_unit(runs)
-    got = _key(c, lo, start_s, max_delay_s, int(np.clip(u * _FS / 2000, 64, 480)))
-    if got is None:
+    u, _ = _fit_unit(_clean(runs, 0.4 * _fit_unit(runs)[0]))
+    grid = _grid_decode(c, int((a_t - lo) * _FS), int((b_t - lo) * _FS), u * _FS / 1000)
+    if grid is None:
         return None
-    runs, a_t, b_t = got
-    u, _ = _fit_unit(runs)
-    runs = _clean(runs, 0.4 * u)
-    u, misfit = _fit_unit(runs)
-    text = _decode_runs(runs, u)
+    words, unit = grid
+    text = " ".join(w for w, *_ in words)
     if not text:
         return None
-    known = sum(ch != "?" for ch in text.replace(" ", "")) / max(1, len(text.replace(" ", "")))
-    quality = float(max(0.0, 1.0 - 2.0 * misfit) * known)
-    if quality < min_quality:
-        return None
-    calls = tuple(tk.text for tk in callsign.tokens(text) if tk.kind == "call")
-    return CwId(text, calls, a_t, b_t, freq, 1200.0 / u, quality)
+    is_call = [callsign.is_callsign(w) for w, *_ in words]
+    calls = tuple(callsign.normalize(w) for (w, *_), ok in zip(words, is_call, strict=True) if ok)
+    steady = min((st for (_, st, _), ok in zip(words, is_call, strict=True) if ok), default=0.0)
+    leak = max((lk for (*_, lk), ok in zip(words, is_call, strict=True) if ok), default=1.0)
+    clean = all(ok or w in ID_WORDS for (w, *_), ok in zip(words, is_call, strict=True))
+    trusted = bool(calls and clean and steady >= STEADY and leak <= MAX_LEAK)
+    return CwId(text, calls, a_t, b_t, freq, float(1200.0 / (unit * 1000 / _FS)), float(steady),
+                trusted)
 
 
-__all__ = ["MIN_QUALITY", "CwId", "decode_cwid"]
+__all__ = ["ID_WORDS", "MAX_LEAK", "STEADY", "CwId", "decode_cwid"]

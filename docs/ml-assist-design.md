@@ -582,10 +582,16 @@ pictures stop decoding.
 
 **CW ID** (`core/cwid.py`). A whitened spectrogram (each frame divided by
 its median across frequency, so crashes cancel) picks the tone that swings
-most between key-down and key-up. The envelope (8 ms, then half a Morse
-unit once the speed is known) is thresholded half way in amplitude, which
-keeps mark lengths unbiased at any SNR. The unit is fitted to all run
-lengths, and the marks and spaces become text through `core.cw`'s table.
+most between key-down and key-up. The envelope, thresholded half way in
+amplitude (which keeps mark lengths unbiased at any SNR), gives the
+keying's extent and a first Morse unit fitted to the run lengths. Then,
+since software keys CW IDs with exact timing, the ID is decoded on one
+grid of units: the unit (±4 %) and phase that put the most energy into
+whole cells (a mark split over two cells keeps half its energy as the
+sum of squares), a log-likelihood ratio per cell from its coherent
+amplitude against the key-down level near it (re-estimated from the
+decoded marks, three passes), and dynamic programming over valid
+characters with 3-unit gaps inside words and 7 or more between them.
 A neighbour is not an ID: the tone must start within 2.5 s of the
 picture's end, must not stand as a narrow line during the 2 s before it,
 and must be within 12 dB of the picture's level.
@@ -598,17 +604,32 @@ the same channels with no ID):
 | | read right and trusted | wrong and trusted | trusted with no ID sent |
 |---|---|---|---|
 | FSK, at most one weak bit | 65 % of 840 | 1 | 0 |
-| CW, quality ≥ 0.8 | 4 % | 1 | 1 (a CW neighbour) |
+| CW, steady and clean (below) | 11.7 % | 0 | 0 |
 
 The checksum alone let 15 wrong FSK reads through: a deep fade passes a
 6-bit XOR about once in 64. All but 27 of the 574 right reads had at most
 one bit with a margin under 0.3; all but one of the wrong ones had more.
-CW does not survive fading: chopped marks and merged spaces read as other
-letters while still fitting whole units, so the quality score cannot tell
-them apart (at 0.6, 181 right and 95 wrong). Following the key-down level
-locally, to ride the fades, read noise as marks between words and did
-worse (81 right). So untrusted reads are hints: not shown as the sender's
-call, but passed to TextNet, which only takes a call the pixels support.
+CW took two rounds. The first decoder cut the envelope into runs and
+read their lengths: through fading, chopped marks and merged spaces read
+as other letters while still fitting whole units, and its fit score could
+not tell (at 0.6, 181 right and 95 wrong; trusted at 0.8, 4 % with 1
+wrong). Following the key-down level locally read noise as marks between
+words (81 right). The grid decoder reads the call right in 287 of 840
+trials against 185 for runs, every one on `awgn` from 0 dB, but its
+wrong reads are confident: a mark lost in a fade is read as a space
+against the unfaded level, so neither the character margins nor near-zero
+cells flag it. The channel does. A call is trusted when its weakest mark
+is at least 0.8 of its median mark (`STEADY`), no key-up cell inside it
+holds more than 0.25 of one (`MAX_LEAK`, a mark faded part way), and
+every other word of the ID is a callsign or a usual ID word (`ID_WORDS`),
+since a fade inside a call splits it into a fragment and a stray letter
+(N5FIY read as N5FI Y). Steadiness alone at 0.7 trusted 140 right and 11
+wrong; with the word rule, 132 and 3; at 0.8, 95 and none. A mark that
+vanishes completely is still invisible. On the synthetic set (white noise,
+crashes, CW neighbours; 600 IDs and 600 stretches with none), 384 trusted
+right reads, no trusted wrong ones and no trusted IDs from a neighbour.
+Untrusted reads are hints: not shown as the sender's call, but passed to
+TextNet, which only takes a call the pixels support.
 
 Trusted FSK by preset at 10 dB: 1.0 on `awgn`, the quiet and moderate
 Watterson paths and most scenarios; 0.75 on `itu_high_moderate`,
@@ -618,7 +639,9 @@ Watterson paths and most scenarios; 0.75 on `itu_high_moderate`,
 **On air.** 200 recordings, through `deep_search`: trusted IDs after 15 of
 the 166 decoded pictures, from 11 stations; where a station sent both,
 FSK and CW agreed. One more FSK read has weak bits and is a
-hint. FSK IDs were also read in recordings whose picture did not decode,
+hint. The grid decoder reads one station's CW as "DE" and its call where
+the run decoder had "EE" and the call (steadiness 0.80, just under trust;
+that station's FSK ID is trusted). FSK IDs were also read in recordings whose picture did not decode,
 so the CLI scans the whole recording for them.
 
 **Where IDs are used.**
@@ -652,7 +675,9 @@ so the CLI scans the whole recording for them.
   The fixes come from readings within 1–2 edits of the call; most
   remaining misses are lines too garbled to be near it.
 
-**Open:** CW through fading; filling rows that auto-log writes before the
+**Open:** CW through deeper fading (a vanished mark is invisible; a
+decoder could use the fading's continuity, or a callsign grammar inside
+the search); filling rows that auto-log writes before the
 ID arrives; showing IDs in Decode Audio and the gallery (phase 5);
 sending an FSK ID on transmit (`make_fskid` exists).
 

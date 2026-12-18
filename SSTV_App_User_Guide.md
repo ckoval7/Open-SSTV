@@ -325,8 +325,9 @@ selected, so typing replaces it. A callsign you typed is never changed.
 
 An FSK ID carries a checksum, and Open-SSTV trusts it unless a fade left
 its bits unclear. A CW ID has no checksum, so it is trusted only when it
-reads cleanly and contains a valid callsign. On a fading path, CW often
-doesn't qualify. IDs it doesn't trust aren't shown.
+contains a valid callsign whose Morse stayed at a steady level throughout.
+On a fading path, CW often doesn't qualify. IDs it doesn't trust aren't
+shown.
 
 Not yet supported: entries saved by **Log QSOs silently** are written
 when the image completes, before the ID arrives, so they don't get the
