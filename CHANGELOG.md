@@ -51,6 +51,22 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Morse units, which on a steady path reads every CW ID from 0 dB SNR. A
   CW callsign is trusted only when its marks are steady, so on fading
   paths most CW reads aren't trusted and aren't shown.
+  **Decode Audio** reads the IDs after every image in the file, and the
+  gallery shows each image's trusted ID under its thumbnail.
+- **Text on received images.** Open-SSTV reads the text on each received
+  image and outlines the lines it reads with confidence on the preview
+  (saved images are unchanged), lists them under it, and shows them in
+  the gallery. When the text makes the sender clear (the callsign after
+  "DE", or the only callsign other than yours), it fills an empty
+  Callsign field in the Log QSO dialog; a station ID replaces it, a
+  callsign you typed is never replaced. About one confident line in nine
+  is misread, so check the callsign before saving. Turn it off with
+  **Read text on received images** (Settings → Audio → Receive).
+  `open-sstv-decode --read-text` prints the lines it reads.
+- **Steer line timing in Decode Audio** (Settings → Audio → Receive, off
+  by default; `open-sstv-decode --deep --steer`). A small model trained on
+  HF channels moves each line's start to where the picture lines up best,
+  which helps most on multipath.
 
 ### Changed
 

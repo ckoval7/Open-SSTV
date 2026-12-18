@@ -48,6 +48,12 @@ GRAMMAR_WEIGHT = 1.0
 # guess. On generated validation lines, 92 % of the callsigns read at 0.9
 # or above are right, and 80 % of the right ones clear it.
 CONFIDENT = 0.9
+#: ... and has at least this many characters (spaces aside). On the card
+#: corpus and meme_sources (421 confident reads), 19 of the 24 two- and
+#: three-character ones matched no text in the picture: small marks the
+#: detector boxed, read as "73" or "RON". Every confident read of four or
+#: more characters was on a real line.
+MIN_CONFIDENT_CHARS = 4
 #: A station-ID call may replace a word within this many edits of it ...
 ID_EDITS = 2
 #: ... when the picture supports the call to within this many nats of the
@@ -72,11 +78,15 @@ class TextRead:
 
     @property
     def confident(self) -> bool:
-        """True when the reading clears ``CONFIDENT`` or a station ID confirms it.
+        """True when a station ID confirms the reading, or it clears
+        ``CONFIDENT`` and has ``MIN_CONFIDENT_CHARS`` characters.
 
         Show other readings as guesses or not at all.
         """
-        return self.confidence >= CONFIDENT or self.id_match is not None
+        if self.id_match is not None:
+            return True
+        return (self.confidence >= CONFIDENT
+                and len(self.text.replace(" ", "")) >= MIN_CONFIDENT_CHARS)
 
 
 def encode_label(text: str) -> list[int]:
@@ -456,7 +466,7 @@ def legibility(reads: list[TextRead]) -> float:
 
 
 __all__ = [
-    "CHARSET", "CONFIDENT", "CROP_H", "ID_EDITS", "ID_MARGIN", "N_CLASSES", "TextRead",
+    "CHARSET", "CONFIDENT", "MIN_CONFIDENT_CHARS", "CROP_H", "ID_EDITS", "ID_MARGIN", "N_CLASSES", "TextRead",
     "apply_ids", "beam_search", "boxes_from_map", "crop_line", "ctc_log_likelihood", "detect_map",
     "encode_label", "greedy", "label_ok", "legibility", "load_weights", "merge_boxes", "read_line",
     "read_logits", "read_text", "recognize_logits", "rerank", "weakest",

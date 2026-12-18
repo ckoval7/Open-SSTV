@@ -80,16 +80,24 @@ class OfflineDecodeWorker(QObject):
 
     #: Matches ``RxWorker.image_complete``: (PIL.Image, Mode, vis_code).
     image_complete = Signal(object, object, int)
+    #: Matches ``RxWorker.station_ids``: the FSK and CW IDs read after the
+    #: image just emitted (a list of ``StationId``), sent right after its
+    #: ``image_complete`` when there are any.
+    station_ids = Signal(object)
     #: Surfaced to the GUI as a status-bar message.
     error = Signal(str)
     #: Always fired last, exactly once.  The owning thread connects
     #: this to its ``quit`` slot for one-shot cleanup.
     finished = Signal()
 
-    def __init__(self, path: str = "") -> None:
-        """*path* may be empty for unit tests that drive ``decode`` directly."""
+    def __init__(self, path: str = "", *, steer: bool = False) -> None:
+        """*path* may be empty for unit tests that drive ``decode`` directly.
+
+        ``steer`` lets LineNet adjust line timing (``deep_search``).
+        """
         super().__init__()
         self._path = path
+        self._steer = steer
 
     @Slot()
     def run(self) -> None:
@@ -138,12 +146,43 @@ class OfflineDecodeWorker(QObject):
             self.error.emit("Audio file is empty.")
             return
 
-        found = deep_search(samples, fs)
+        found = deep_search(samples, fs, steer=self._steer)
         if not found:
             self.error.emit("No SSTV image found in file.")
             return
         for result in found:
             self.image_complete.emit(result.image, result.mode, result.vis_code)
+            if result.station_ids:
+                self.station_ids.emit(list(result.station_ids))
+
+
+class TextReadWorker(QObject):
+    """Read the text on received images (``ml.text_reading``) off the GUI thread.
+
+    Long-lived: MainWindow moves it to its own thread and sends requests
+    through a queued signal to ``read``, which answers on ``text_read``.
+    Requests are served in order, so a re-read with station-ID hints
+    replaces the first read of the same image.
+    """
+
+    #: ``(key, PictureText)``: ``key`` is the caller's id for the image.
+    text_read = Signal(int, object)
+
+    @Slot(int, object, object)
+    def read(self, key: int, image: object, station_ids: object) -> None:
+        """Read ``image``; ``station_ids`` (a list of ``StationId``) are hints."""
+        from open_sstv.core.station_id import StationId  # noqa: PLC0415
+        from open_sstv.ml.text_reading import read_picture_text  # noqa: PLC0415
+
+        ids = [s for s in station_ids if isinstance(s, StationId)] if isinstance(
+            station_ids, (list, tuple)) else []
+        try:
+            got = read_picture_text(image, ids)
+        except Exception:  # noqa: BLE001 — a failed read must not reach the GUI
+            _log.exception("text reading failed")
+            return
+        if got is not None:
+            self.text_read.emit(key, got)
 
 
 class OfflineEncodeWorker(QObject):

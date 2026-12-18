@@ -1124,6 +1124,29 @@ class SettingsDialog(QDialog):
         )
         rx_layout.addRow(self._incremental_check)
 
+        self._read_text_check = QCheckBox("Read text on received images")
+        self._read_text_check.setToolTip(
+            "Finds and reads the text on each received image, such as\n"
+            "callsigns and reports. Lines it reads confidently are outlined\n"
+            "on the preview, listed with the image in the gallery, and\n"
+            "offered as the callsign when you log the QSO. Text it isn't\n"
+            "sure of is not shown.\n\n"
+            "On by default."
+        )
+        self._read_text_check.setChecked(self._config.rx_read_text)
+        rx_layout.addRow(self._read_text_check)
+
+        self._ml_steer_check = QCheckBox("Steer line timing in Decode Audio")
+        self._ml_steer_check.setToolTip(
+            "When Decode Audio searches a recording, a small model trained on\n"
+            "HF channels moves each line's start to where the picture lines\n"
+            "up best. Helps most on multipath (echoes); on clean signals it\n"
+            "changes little.\n\n"
+            "Off by default."
+        )
+        self._ml_steer_check.setChecked(self._config.rx_ml_steer)
+        rx_layout.addRow(self._ml_steer_check)
+
         form.addRow(rx_group)
 
         # --- RX Audio Recording ---
@@ -2581,6 +2604,8 @@ class SettingsDialog(QDialog):
             rx_watchdog_timeout_s=self._watchdog_spin.value(),
             apply_final_slant_correction=self._final_slant_check.isChecked(),
             incremental_decode=self._incremental_check.isChecked(),
+            rx_read_text=self._read_text_check.isChecked(),
+            rx_ml_steer=self._ml_steer_check.isChecked(),
             cw_id_enabled=self._cw_enabled.isChecked(),
             cw_id_wpm=self._cw_wpm.value(),
             cw_id_tone_hz=self._cw_tone_hz.value(),

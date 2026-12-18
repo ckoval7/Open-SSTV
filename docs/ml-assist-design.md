@@ -142,8 +142,9 @@ distributions are averaged before the offset is chosen.
   the card corpus it picked between steered and unsteered decodes no
   better than always steering (see "Phase 4 results"), so `deep_search`
   does not call it. `legibility()` stays in `textnet` for phase 5.
-- **Output to the user (phase 5):** recognized strings with confidences and
-  boxes, as an overlay and as text in the RX log.
+- **Output to the user (phase 5):** confident lines outlined on the RX
+  preview and listed under it, the sender's call in the gallery and the
+  log form (`ml/text_reading.py`). See "Phase 5".
 
 ## Training data
 
@@ -479,7 +480,7 @@ the 12 recordings have little multipath, so the real test is more
 recordings from a long-path or evening band.
 
 `steer` is off by default (`restore_image` and `deep_search`); phase 5
-adds the setting.
+adds the setting (`rx_ml_steer`, Decode Audio) and `--steer` (CLI).
 
 ## Phase 4 results (18 Dec 2026)
 
@@ -528,7 +529,7 @@ lines from meme_sources. "Recognizer" reads the labelled box;
 | lines read confidently | 10.3 % | 28 % |
 | of those, exact | 88 % | 100 % |
 | confident callsigns right / wrong | 278 / 24 | 10 / 0 |
-| confident reads with no text under them | 18 in 310 pictures | |
+| confident reads with no text under them | 18 in 310 pictures; 0 with 4+ characters (phase 5) | |
 
 End-to-end exact by preset: `clean` 0.58, `awgn` 0.48, `ccir_good`
 0.31, `ft8_neighbour` 0.25, `nvis_40m` 0.24, `ccir_flutter` 0.23,
@@ -678,8 +679,55 @@ so the CLI scans the whole recording for them.
 **Open:** CW through deeper fading (a vanished mark is invisible; a
 decoder could use the fading's continuity, or a callsign grammar inside
 the search); filling rows that auto-log writes before the
-ID arrives; showing IDs in Decode Audio and the gallery (phase 5);
-sending an FSK ID on transmit (`make_fskid` exists).
+ID arrives; sending an FSK ID on transmit (`make_fskid` exists).
+Decode Audio and the gallery show IDs since phase 5.
+
+## Phase 5: in the app and the CLI (18 Dec 2026)
+
+**Settings** (Settings → Audio → Receive): `rx_read_text` (on) reads the
+text on every received image; `rx_ml_steer` (off) passes `steer` to
+`deep_search` in Decode Audio. CLI: `--read-text` and `--steer`.
+
+**Reading** (`ml/text_reading.py`, `ui/offline_workers.TextReadWorker`).
+A long-lived worker on its own thread reads each image as it completes,
+live or from Decode Audio (0.1-0.2 s at 320 × 256), and again when
+station IDs arrive, with their calls as hints. Results are keyed by the
+image's gallery key, so a late read or ID lands on the right thumbnail
+and the right log form.
+
+**Shown:** only `TextRead.confident` lines. Phase 5 adds a length rule:
+a confident read needs four characters or more (`MIN_CONFIDENT_CHARS`)
+unless an ID confirms it. Of 421 confident reads on the card corpus and
+meme_sources, 19 of the 24 two- and three-character ones matched no text
+(a mark boxed and read as "73" or "RON"; a PD 120 picture with 48-pixel
+text read "73" at 0.93 from a 12 × 8 fragment). With the rule, the card
+corpus has no confident read off a text line (18 before); the labelled
+line scores are unchanged.
+
+- **Preview:** each confident line outlined, its reading above it, drawn
+  on the scaled preview only (saved and transmitted images are as
+  received); a line under the preview lists the station ID and the text.
+- **Gallery:** the call under the mode (a trusted ID, else the text's
+  sender), the ID and text in the tooltip.
+- **Log form:** `PictureText.sender_call` offers the call after `DE`, or
+  else the only call other than the user's, never a guess between two.
+  `LogQsoDialog.suggest_callsign` ranks sources: a station ID replaces a
+  text suggestion still in the field; nothing replaces typed text.
+  Gallery *Log QSO…* fills it from what was read with that image.
+
+**GPU for evaluation.** `training/textnet/gpu.py` runs TextNet's two
+networks in PyTorch from the shipped `.npz` (TF32 off: with it, readings
+changed; without, outputs match NumPy to 8e-5 and every reading is the
+same). The card + meme score takes 15 s in one process instead of
+16 CPU processes.
+
+**Found on the way:** `restore_image` smears text on noiseless Robot 36
+audio (an encoder's WAV). `_row_sigma` divides each row's roughness by
+the median row's, which a flat background makes near zero, so text rows
+count as 200× noisier than the image and are rebuilt from their
+neighbours (PSNR 20.6 dB against 28.8 for the plain decoder). From 30 dB
+down, and in Martin, Scottie and PD, the denoiser wins by 3-13 dB.
+Not fixed here; see `future_work.md`.
 
 ## Phases
 
@@ -699,4 +747,4 @@ sending an FSK ID on transmit (`make_fskid` exists).
 4.5. Station IDs: FSK and CW ID decoding, trust, the RX log form, the
    CLI, and TextNet's ID prior. Done.
 5. GUI/CLI: a setting toggle, the text overlay, recognized calls in the RX
-   log.
+   log. Done.

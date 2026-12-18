@@ -25,6 +25,7 @@
    - [The Image Gallery](#73-the-image-gallery)
    - [Saving Received Images](#74-saving-received-images)
    - [Station IDs](#75-station-ids)
+   - [Text on Received Images](#76-text-on-received-images)
 8. [Transmitting Images](#8-transmitting-images)
    - [Loading an Image](#81-loading-an-image)
    - [Editing an Image](#82-editing-an-image)
@@ -180,6 +181,17 @@ sstv-app-decode: station ID at 25.5 s: W1XYZ (FSK ID)
 An ID it doesn't trust ends in ", unconfirmed", for example
 `K3ABC (FSK ID, unconfirmed)`. Use `-q` to hide these lines.
 
+`--read-text` prints the text it reads with confidence on each image (see
+[Text on Received Images](#76-text-on-received-images)). With `--deep`,
+the station ID helps it read the callsign:
+
+```
+sstv-app-decode: text on out.png: "CQ DE K3ABC" (confidence 0.94)
+```
+
+`--steer` (with `--deep`) lets a small model trained on HF channels adjust
+each line's start time. It helps most on multipath (echoes).
+
 ---
 
 ## 4. Quick Start
@@ -293,7 +305,13 @@ The gallery at the bottom of the Receive panel holds up to 20 thumbnails (160x12
 Three interactions, each with a different intent:
 - **Single-click** — surface the thumbnail in the Receive panel's main preview *and* pin it as the active RX image for any v0.3 reply template (see [13.10](#1310-rx-to-tx-image-workflow)). Use this to review an older decode at full size or to set up a one-click reply.
 - **Double-click** — open a Save As… dialog so you can write the image to disk.
-- **Right-click** — context menu with **View** (same as single-click), **Save As…**, and **Copy to Clipboard** (places the image on the system clipboard for pasting into other applications).
+- **Right-click** — context menu with **View** (same as single-click), **Save As…**, **Copy to Clipboard** (places the image on the system clipboard for pasting into other applications), and **Log QSO…**.
+
+When Open-SSTV knows who sent an image, the callsign appears under the
+thumbnail's mode: the trusted station ID (see [Station IDs](#75-station-ids)),
+or otherwise a callsign read from the picture's text. Hover over the
+thumbnail to see the station ID and the text read. **Log QSO…** fills the
+Callsign field with that callsign.
 
 ### 7.4 Saving Received Images
 
@@ -329,9 +347,33 @@ contains a valid callsign whose Morse stayed at a steady level throughout.
 On a fading path, CW often doesn't qualify. IDs it doesn't trust aren't
 shown.
 
+**Decode Audio** reads the IDs after each image in the file, and the
+gallery shows each image's trusted ID under its thumbnail.
+
 Not yet supported: entries saved by **Log QSOs silently** are written
 when the image completes, before the ID arrives, so they don't get the
-callsign. **Decode Audio** and the gallery don't show IDs yet.
+callsign.
+
+### 7.6 Text on Received Images
+
+Open-SSTV reads the text on each received image, such as callsigns,
+reports and names. It shows only lines it reads with confidence:
+
+- Each line is outlined in green on the preview, with the text it read
+  above it. The outline is drawn on the preview only; saved images are
+  unchanged.
+- The lines are listed under the preview, after the station ID if there
+  is one.
+- When the text makes the sender clear, the callsign is offered in the
+  **Log QSO** dialog: the callsign after "DE", or else the only callsign
+  on the image other than yours. A station ID replaces a callsign offered
+  from the text, but nothing replaces a callsign you typed.
+
+Text it isn't sure of is not shown, and neither is text of fewer than four
+characters (small marks often read as "73"). Even so, about one confident
+line in nine is misread, so check the callsign before you save the log
+entry. Reading takes about a fifth of a second per image. To turn it off,
+clear **Read text on received images** in **Settings → Audio → Receive**.
 
 ---
 
@@ -663,6 +705,8 @@ Open the settings dialog via **File > Settings** (or the menu shortcut). It has 
 | Weak-signal mode | Lowers the minimum VIS leader presence from 35% to 20% and the minimum start-bit duration from 17 ms to 15 ms. | Off |
 | Apply slant correction to final image | Decode the recorded audio again to refine line timing across the entire image. | Off |
 | Per-line incremental decode (all modes) | Decodes each scan line as its sync pulse arrives instead of reprocessing the full audio buffer on every flush. Default since v0.1.24. Uncheck to fall back to the legacy batch decoder. | On |
+| Read text on received images | Reads the text on each received image; see [Text on Received Images](#76-text-on-received-images). | On |
+| Steer line timing in Decode Audio | When **Decode Audio** searches a recording, a small model trained on HF channels moves each line's start to where the picture lines up best. Helps most on multipath. | Off |
 
 **TX gain calibration workflow:** Raise Output Gain → click Test Tone → watch your radio's ALC meter → adjust Output Gain up or down → repeat until ALC just barely flickers on peaks. The gain slider remains live while the tone is playing so you can tune without stopping. For typical IC-7300 / USB-audio setups, ~10–15% is the sweet spot. Test Tone doesn't require a rig connection — VOX/manual-PTT operators can use it too; watch the radio's own ALC meter and key it however you normally key transmissions (rigctld/serial PTT, or your radio's VOX detecting the tone).
 

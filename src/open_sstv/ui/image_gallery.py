@@ -56,6 +56,14 @@ _MAX_IMAGES: int = 20
 _IMAGE_PATH_ROLE = Qt.ItemDataRole.UserRole + 1
 _MODE_ROLE = Qt.ItemDataRole.UserRole + 2
 _PIL_IMAGE_ROLE = Qt.ItemDataRole.UserRole + 3
+#: Phase 5 (ML assist): a key per thumbnail, so results that arrive after
+#: the image (station IDs, text reading) find it; the trusted station-ID
+#: callsign; the ``PictureText`` read on it; and the sender's call that
+#: text gives.
+_KEY_ROLE = Qt.ItemDataRole.UserRole + 4
+_STATION_CALL_ROLE = Qt.ItemDataRole.UserRole + 5
+_TEXT_ROLE = Qt.ItemDataRole.UserRole + 6
+_TEXT_CALL_ROLE = Qt.ItemDataRole.UserRole + 7
 
 
 class ImageGalleryWidget(QListView):
@@ -76,8 +84,9 @@ class ImageGalleryWidget(QListView):
     image_preview_requested = Signal(object, object)  # (PIL.Image, Mode)
     #: v0.4: context-menu *Log QSO…* — the deliberate logging path for
     #: monitoring stations.  Relayed up to MainWindow, which opens the
-    #: pre-filled capture dialog for this image.
-    log_qso_requested = Signal(object, object)  # (PIL.Image, Mode)
+    #: pre-filled capture dialog for this image.  The int is the image's
+    #: key (``add_image``), for the callsign read with it.
+    log_qso_requested = Signal(object, object, int)  # (PIL.Image, Mode, key)
 
     def __init__(self, parent: QListView | None = None) -> None:
         super().__init__(parent)
@@ -111,6 +120,9 @@ class ImageGalleryWidget(QListView):
         # OP2-04: monotonic counter for temp-file names so memory-address
         # reuse after GC can't make two gallery entries point at the same file.
         self._image_counter: int = 0
+        #: Key of the image last added; of the one last shown in the preview.
+        self._next_key: int = 0
+        self.active_key: int | None = None
         try:
             self._tmpdir = tempfile.mkdtemp(prefix="open-sstv-gallery-")
             app = QApplication.instance()
@@ -129,8 +141,11 @@ class ImageGalleryWidget(QListView):
             shutil.rmtree(self._tmpdir, ignore_errors=True)
             self._tmpdir = None
 
-    def add_image(self, image: PILImage, mode: Mode) -> None:
-        """Prepend a freshly decoded image to the gallery strip.
+    def add_image(self, image: PILImage, mode: Mode) -> int:
+        """Prepend a freshly decoded image to the gallery strip; return its key.
+
+        The key identifies the image for ``set_station_call``, ``set_text``
+        and ``info``.
 
         When a temp directory is available, the PIL image is written to
         disk immediately and the in-memory object can be released by the
@@ -148,6 +163,9 @@ class ImageGalleryWidget(QListView):
         item = QStandardItem(QIcon(pixmap), mode.value)
         item.setEditable(False)
         item.setData(mode, _MODE_ROLE)
+        key = self._next_key
+        self._next_key += 1
+        item.setData(key, _KEY_ROLE)
 
         if self._tmpdir is not None:
             img_path = Path(self._tmpdir) / f"img_{self._image_counter}.png"
@@ -178,7 +196,70 @@ class ImageGalleryWidget(QListView):
                 # released even if a stray Python reference (e.g. a slot
                 # closure) still holds the item itself.
                 evicted.setData(None, _PIL_IMAGE_ROLE)
+                evicted.setData(None, _TEXT_ROLE)
             self._model.removeRow(last_row)
+        self.active_key = key
+        return key
+
+    # --- what was read with each image (phase 5, ML assist) ---
+
+    @property
+    def last_key(self) -> int:
+        """The key ``add_image`` returned last (-1 before the first image)."""
+        return self._next_key - 1
+
+    def _item(self, key: int) -> QStandardItem | None:
+        for row in range(self._model.rowCount()):
+            item = self._model.item(row)
+            if item is not None and item.data(_KEY_ROLE) == key:
+                return item
+        return None
+
+    def set_station_call(self, key: int, call: str) -> None:
+        """Record the trusted station-ID callsign sent with image ``key``."""
+        item = self._item(key)
+        if item is not None:
+            item.setData(call, _STATION_CALL_ROLE)
+            self._relabel(item)
+
+    def set_text(self, key: int, text: object, sender_call: str | None) -> None:
+        """Record the ``PictureText`` read on image ``key``, and the sender's
+        call it gives (``PictureText.sender_call``) or ``None``."""
+        item = self._item(key)
+        if item is not None:
+            item.setData(text, _TEXT_ROLE)
+            item.setData(sender_call, _TEXT_CALL_ROLE)
+            self._relabel(item)
+
+    def info(self, key: int | None) -> tuple[str | None, str | None, object]:
+        """``(station-ID call, call from the text, PictureText)`` for image ``key``.
+
+        Each is ``None`` when unknown, and all are for an evicted image.
+        """
+        item = None if key is None else self._item(key)
+        if item is None:
+            return None, None, None
+        return (item.data(_STATION_CALL_ROLE) or None, item.data(_TEXT_CALL_ROLE) or None,
+                item.data(_TEXT_ROLE))
+
+    def _relabel(self, item: QStandardItem) -> None:
+        """Show the call under the mode, and the ID and text in the tooltip.
+
+        A trusted station ID wins over a call from the text.
+        """
+        mode = self._coerce_mode(item.data(_MODE_ROLE))
+        id_call, text_call, text = (item.data(_STATION_CALL_ROLE), item.data(_TEXT_CALL_ROLE),
+                                    item.data(_TEXT_ROLE))
+        call = id_call or text_call
+        item.setText(f"{mode.value if mode else ''}\n{call}" if call else
+                     (mode.value if mode else ""))
+        tips = []
+        if id_call:
+            tips.append(f"Station ID: {id_call}")
+        summary = text.summary() if hasattr(text, "summary") else ""
+        if summary:
+            tips.append(f"Text: {summary}")
+        item.setToolTip("\n".join(tips))
 
     def clear(self) -> None:
         # Delete all temp files before clearing the model.
@@ -233,6 +314,7 @@ class ImageGalleryWidget(QListView):
         image = _load_item_image(item)
         mode = self._coerce_mode(item.data(_MODE_ROLE))
         if image is not None and mode is not None:
+            self.active_key = item.data(_KEY_ROLE)
             self.image_preview_requested.emit(image, mode)
 
     def _on_double_clicked(self, index) -> None:
@@ -290,6 +372,7 @@ class ImageGalleryWidget(QListView):
         if image is None:
             return
         if label == "View":
+            self.active_key = item.data(_KEY_ROLE)
             self.image_preview_requested.emit(image, mode)
         elif label.startswith("Save As"):
             self.image_activated.emit(image, mode)
@@ -301,7 +384,8 @@ class ImageGalleryWidget(QListView):
             # segfault. QImage data is self-contained.
             QApplication.clipboard().setImage(_pil_to_qimage(image))
         elif label.startswith("Log QSO"):
-            self.log_qso_requested.emit(image, mode)
+            key = item.data(_KEY_ROLE)
+            self.log_qso_requested.emit(image, mode, -1 if key is None else int(key))
 
 
 def _load_item_image(item: QStandardItem) -> PILImage | None:

@@ -164,6 +164,8 @@ class LogQsoDialog(QDialog):
         form.setHorizontalSpacing(8)
 
         self._callsign = QLineEdit(qso.callsign)
+        #: The last ``suggest_callsign`` fill: (call, source).
+        self._suggested: tuple[str, str] | None = None
         self._callsign.setPlaceholderText("W0XYZ")
         install_uppercase(self._callsign)
         form.addRow("Callsign:", self._callsign)
@@ -234,16 +236,31 @@ class LogQsoDialog(QDialog):
         q.comment = self._comment.text().strip()
         return q
 
-    def suggest_callsign(self, call: str) -> bool:
-        """Fill the callsign with ``call`` from the station's ID, if still empty.
+    #: Suggestion sources, weakest first: a call read from the picture's
+    #: text, then one from the station's FSK or CW ID.
+    _SUGGESTION_RANK = {"text": 0, "id": 1}
 
-        Never overwrites what the operator typed. The text is selected, so
+    def suggest_callsign(self, call: str, *, source: str = "id") -> bool:
+        """Offer ``call`` as the callsign; ``source`` is ``"id"`` or ``"text"``.
+
+        Fills an empty field. A filled one changes only when it still holds
+        an earlier suggestion from a weaker source (a call read from the
+        picture's text, then the station's ID arrives), so what the
+        operator typed is never overwritten. The text is selected, so
         typing replaces it. Returns True when the field was filled.
         """
-        if self._callsign.text().strip() or not call:
+        if not call:
             return False
+        current = self._callsign.text().strip()
+        if current:
+            last = self._suggested
+            if last is None or current != last[0]:
+                return False
+            if self._SUGGESTION_RANK.get(source, 0) <= self._SUGGESTION_RANK.get(last[1], 0):
+                return False
         self._callsign.setText(call.upper())
         self._callsign.selectAll()
+        self._suggested = (call.upper(), source)
         return True
 
     @property

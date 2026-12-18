@@ -137,6 +137,13 @@ TX-side CW ID was also listed here; it exists (`cw_id_enabled`,
 
 ### Still open
 
+- **Denoising noiseless Robot 36 audio.** Decode Audio's noise reduction
+  smears text on a Robot 36 recording with no noise at all, such as a WAV
+  from an encoder: with a flat background, rows with text look far
+  noisier than the median row and are rebuilt from their neighbours. On
+  real signals (30 dB and below) it helps in every mode. The row test
+  needs a noise floor that a flat picture can't drive to zero; score the
+  fix on the hfchannel corpus.
 - **CW through deeper fading.** CW is decoded on a fixed grid of Morse
   units, and a callsign is trusted only when its marks are steady. A mark
   a fade swallows completely reads, confidently, as a space, so on fading

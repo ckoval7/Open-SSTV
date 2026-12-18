@@ -79,6 +79,22 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--steer",
+        action="store_true",
+        help=(
+            "With --deep, let the LineNet model adjust each line's start "
+            "time. Helps most on multipath."
+        ),
+    )
+    parser.add_argument(
+        "--read-text",
+        action="store_true",
+        help=(
+            "Read the text on each decoded image and print the lines read "
+            "with confidence (with --deep, the station ID helps)."
+        ),
+    )
+    parser.add_argument(
         "-q",
         "--quiet",
         action="store_true",
@@ -150,8 +166,29 @@ def main(argv: list[str] | None = None) -> int:
             f"(mode={result.mode.value}, vis=0x{result.vis_code:02x}, "
             f"size={result.image.size[0]}x{result.image.size[1]})"
         )
+    if args.read_text:
+        _print_text(result.image, args.output, ())
     _print_fsk_scan(samples, fs, args.quiet)
     return 0
+
+
+def _print_text(image: object, path: Path, station_ids: object) -> None:
+    """Print the text lines read with confidence on ``image`` (``--read-text``)."""
+    from open_sstv.core.station_id import StationId  # noqa: PLC0415
+    from open_sstv.ml.text_reading import read_picture_text  # noqa: PLC0415
+
+    ids = [s for s in station_ids if isinstance(s, StationId)]  # type: ignore[attr-defined]
+    reads = read_picture_text(image, ids)
+    if reads is None:
+        print("sstv-app-decode: text reading unavailable (model weights missing)",
+              file=sys.stderr)
+        return
+    for r in reads.confident:
+        note = f", matches the {r.id_match} station ID" if r.id_match else ""
+        print(f"sstv-app-decode: text on {path.name}: \"{r.text}\" "
+              f"(confidence {r.confidence:.2f}{note})")
+    if not reads.confident:
+        print(f"sstv-app-decode: no text read with confidence on {path.name}")
 
 
 def _describe_id(sid: object) -> str:
@@ -196,7 +233,7 @@ def _main_deep(args: argparse.Namespace, samples: np.ndarray, fs: int) -> int:
     from open_sstv.core.deep_search import deep_search  # noqa: PLC0415
     from open_sstv.core.modes import MODE_TABLE  # noqa: PLC0415
 
-    found = deep_search(samples, fs, denoise=not args.no_denoise)
+    found = deep_search(samples, fs, denoise=not args.no_denoise, steer=args.steer)
     if not found:
         print("sstv-app-decode: no SSTV image found", file=sys.stderr)
         _print_fsk_scan(samples, fs, args.quiet)
@@ -218,6 +255,8 @@ def _main_deep(args: argparse.Namespace, samples: np.ndarray, fs: int) -> int:
             )
             for sid in img.station_ids:
                 print(f"sstv-app-decode: station ID after {path.name}: {_describe_id(sid)}")
+        if args.read_text:
+            _print_text(img.image, path, img.station_ids)
     return 0
 
 

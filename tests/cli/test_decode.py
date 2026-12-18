@@ -274,3 +274,49 @@ def test_cli_reports_a_station_id(tmp_path: Path, capsys: pytest.CaptureFixture[
         out = (tmp_path / "out.png")
         assert out.exists()
         out.unlink()
+
+
+def _text_wav(tmp_path: Path, mode_name: str = "robot_36") -> Path:
+    """A WAV of a picture that says "CQ DE K3ABC"."""
+    from PIL import ImageDraw, ImageFont
+
+    from open_sstv.core.encoder import encode
+    from open_sstv.core.modes import Mode
+
+    mode = Mode(mode_name)
+    img = Image.new("RGB", (320, 256), (40, 60, 90))
+    ImageDraw.Draw(img).text((20, 100), "CQ DE K3ABC", font=ImageFont.load_default(size=32),
+                             fill=(255, 255, 255))
+    samples = encode(img, mode, sample_rate=48_000)
+    out = tmp_path / "text.wav"
+    with wave.open(str(out), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(48_000)
+        wav.writeframes(samples.tobytes())
+    return out
+
+
+# --deep runs Martin M2: on noiseless Robot 36 audio the denoiser smears
+# text rows (a known issue in ``core.restore``; on-air audio is not noiseless).
+@pytest.mark.parametrize(("deep", "mode_name"), [(False, "robot_36"), (True, "martin_m2")])
+def test_cli_read_text_prints_confident_lines(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], deep: bool, mode_name: str
+) -> None:
+    from open_sstv.ml import textnet
+
+    if textnet.load_weights() is None:
+        pytest.skip("TextNet weights missing")
+    argv = [str(_text_wav(tmp_path, mode_name)), "-o", str(tmp_path / "out.png"), "--read-text"]
+    assert decode_main(argv + (["--deep"] if deep else [])) == 0
+    assert 'text on out.png: "CQ DE K3ABC"' in capsys.readouterr().out
+
+
+def test_cli_steer_reaches_deep_search(
+    robot36_wav: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list = []
+    monkeypatch.setattr("open_sstv.core.deep_search.deep_search",
+                        lambda x, fs, denoise=True, steer=False: seen.append(steer) or [])
+    decode_main([str(robot36_wav), "--deep", "--steer", "-o", str(tmp_path / "o.png")])
+    assert seen == [True]

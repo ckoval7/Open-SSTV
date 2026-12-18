@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The text on a received picture, ready for the GUI and the CLI.
+
+``read_picture_text`` runs TextNet (``ml.textnet``) on a decoded image,
+with the callsigns from the sender's FSK or CW ID (``core.station_id``)
+as hints, and returns a ``PictureText``. Only ``confident`` lines are
+meant to be shown: the rest are the model's guesses.
+
+``PictureText.sender_call`` picks the sender's callsign from the text when
+the text makes it clear: the call after ``DE``, or else the only call read
+other than the user's own. Pictures often carry both stations' calls, so
+any other case gives ``None`` rather than a guess.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from open_sstv.core import callsign
+from open_sstv.core.station_id import StationId, callsigns
+from open_sstv.ml.textnet import TextRead, read_text
+
+
+@dataclass(frozen=True, slots=True)
+class PictureText:
+    """Every line TextNet read on one picture, top to bottom."""
+
+    reads: tuple[TextRead, ...]
+
+    @property
+    def confident(self) -> tuple[TextRead, ...]:
+        """The lines to show: confident reads, or reads a station ID confirms."""
+        return tuple(r for r in self.reads if r.confident)
+
+    @property
+    def calls(self) -> tuple[str, ...]:
+        """The distinct callsigns in the confident lines, in reading order."""
+        out: list[str] = []
+        for r in self.confident:
+            for tk in callsign.tokens(r.text):
+                if tk.kind == "call" and tk.text not in out:
+                    out.append(tk.text)
+        return tuple(out)
+
+    def sender_call(self, own_call: str = "") -> str | None:
+        """The sender's callsign, when the confident text makes it clear.
+
+        A call right after ``DE`` is the sender's (and when it is
+        ``own_call``, the picture is the user's own: ``None``). Otherwise,
+        the only call read that is not ``own_call`` (the user's, which a
+        reply picture often shows). ``None`` when neither rule settles it.
+        """
+        own = callsign.normalize(own_call) if own_call else ""
+        for r in self.confident:
+            words = [tk.text for tk in callsign.tokens(r.text)]
+            for a, b in zip(words, words[1:], strict=False):
+                if a == "DE" and callsign.is_callsign(b):
+                    return None if b == own else b
+        others = [c for c in self.calls if c != own]
+        return others[0] if len(others) == 1 else None
+
+    def summary(self) -> str:
+        """The confident lines joined with `` · `` (empty when there are none)."""
+        return " · ".join(r.text for r in self.confident)
+
+
+def read_picture_text(image: object,
+                      station_ids: Iterable[StationId] = ()) -> PictureText | None:
+    """Read the text on ``image`` (a PIL image or an ``(H, W, 3)`` array).
+
+    ``station_ids`` are the IDs read after the picture; all their calls,
+    trusted or not, are hints (TextNet only takes one the pixels support).
+    Returns ``None`` when the TextNet weights are not installed.
+    """
+    from open_sstv.ml.textnet import load_weights  # noqa: PLC0415
+
+    weights = load_weights()
+    if weights is None:
+        return None
+    rgb = np.asarray(image.convert("RGB") if hasattr(image, "convert") else image)  # type: ignore[union-attr]
+    hints: Sequence[str] = callsigns(list(station_ids), trusted_only=False)
+    return PictureText(tuple(read_text(rgb, weights, known_calls=hints)))
+
+
+__all__ = ["PictureText", "read_picture_text"]

@@ -194,3 +194,10 @@ def test_a_confirmed_reading_counts_as_confident():
     r = tn.TextRead("K3ABC", (0, 0, 1, 1), 0.5, -3.0, 2.0, 0.4, id_match="K3ABC")
     assert r.confident
     assert not tn.TextRead("K3ABC", (0, 0, 1, 1), 0.5, -3.0, 2.0, 0.4).confident
+
+
+def test_a_short_reading_is_not_confident_without_an_id():
+    """Two or three characters at high confidence are mostly marks read as text."""
+    assert not tn.TextRead("73", (0, 0, 8, 8), 0.95, -0.1, 1.0, 0.9).confident
+    assert tn.TextRead("73", (0, 0, 8, 8), 0.95, -0.1, 1.0, 0.9, "73").confident
+    assert tn.TextRead("W1AW", (0, 0, 8, 8), 0.95, -0.1, 1.0, 0.9).confident

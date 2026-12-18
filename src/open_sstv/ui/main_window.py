@@ -192,7 +192,11 @@ from open_sstv.ui.first_launch_dialog import FirstLaunchDialog
 from open_sstv.ui.gallery_dialog import GalleryDialog
 from open_sstv.ui.log_qso_dialog import LogQsoDialog
 from open_sstv.ui.logbook_dialog import LogbookDialog
-from open_sstv.ui.offline_workers import OfflineDecodeWorker, OfflineEncodeWorker
+from open_sstv.ui.offline_workers import (
+    OfflineDecodeWorker,
+    OfflineEncodeWorker,
+    TextReadWorker,
+)
 from open_sstv.ui.radio_panel import RadioPanel
 from open_sstv.ui.rx_panel import RxPanel
 from open_sstv.ui.settings_dialog import SettingsDialog
@@ -582,6 +586,8 @@ class MainWindow(QMainWindow):
     #: Routes the "Clear" action to RxWorker.reset() via a queued connection
     #: so the reset runs on the RX decode thread, not the GUI thread.
     _request_rx_reset = Signal()
+    #: (gallery key, PIL image, station IDs) → ``TextReadWorker.read``.
+    _request_text_read = Signal(int, object, object)
     #: Fires on app close to stop the RxWorker's wall-clock watchdog QTimer
     #: on its owning thread. Without it, the timer is still active when
     #: ``_rx_thread.quit()`` returns and the later destructor on the GUI
@@ -937,6 +943,16 @@ class MainWindow(QMainWindow):
         self._offline_encode_worker: OfflineEncodeWorker | None = None
         self._offline_decode_thread: QThread | None = None
         self._offline_decode_worker: OfflineDecodeWorker | None = None
+        # Phase 5 (ML assist): reads the text on received images, on its
+        # own thread, started at the first request.  ``_last_rx_image`` is
+        # the newest received image and its gallery key (station IDs that
+        # arrive after it are its own), and ``_capture_image_key`` the key
+        # of the image the open log form is for (None: not from the RX
+        # gallery).
+        self._text_thread: QThread | None = None
+        self._text_worker: TextReadWorker | None = None
+        self._last_rx_image: tuple[int, PILImage] | None = None
+        self._capture_image_key: int | None = None
 
         # --- Radio panel (toolbar strip above TX/RX) ---
         self._radio_panel = RadioPanel(self)
@@ -1845,6 +1861,7 @@ class MainWindow(QMainWindow):
         mode: object,
         *,
         draft_when_busy: bool = True,
+        image_key: int | None = None,
     ) -> None:
         """Dispatch a completion draft: modal dialog, or silent insert.
 
@@ -1893,7 +1910,7 @@ class MainWindow(QMainWindow):
                 5000,
             )
             return
-        self._open_capture_dialog(draft, preview_image, mode)
+        self._open_capture_dialog(draft, preview_image, mode, image_key=image_key)
 
     @Slot(object)
     def _on_rx_station_ids(self, ids: object) -> None:
@@ -1905,20 +1922,71 @@ class MainWindow(QMainWindow):
         from open_sstv.core.station_id import StationId, callsigns  # noqa: PLC0415
 
         found = [s for s in ids if isinstance(s, StationId)] if isinstance(ids, list) else []
+        if not found or self._closing:
+            return
+        key = self._last_rx_image[0] if self._last_rx_image is not None else None
+        # Every call, trusted or a hint, helps read the image's text again.
+        if key is not None and callsigns(found, trusted_only=False):
+            self._request_picture_text(key, self._last_rx_image[1], found)  # type: ignore[index]
         calls = callsigns(found)
-        if not calls or self._closing:
+        if not calls:
             return
         kinds = " + ".join(
             sorted({s.kind.upper() for s in found if s.trusted and calls[0] in s.calls})
         )
         self.statusBar().showMessage(f"Station ID: {calls[0]} ({kinds} ID)", 10000)
-        if self._capture_context is not None and self._capture_context[0].isVisible():
-            self._capture_context[0].suggest_callsign(calls[0])
+        if key is not None:
+            self._rx_panel.set_station_call(key, calls[0])
+        if self._capture_form_for(key) is not None:
+            self._capture_context[0].suggest_callsign(calls[0])  # type: ignore[index]
+
+    def _capture_form_for(self, key: int | None) -> LogQsoDialog | None:
+        """The open log form, if it is for gallery image ``key`` (or for no
+        particular RX image), else ``None``."""
+        ctx = self._capture_context
+        if ctx is None or not ctx[0].isVisible():
+            return None
+        if self._capture_image_key is not None and self._capture_image_key != key:
+            return None
+        return ctx[0]
+
+    def _request_picture_text(self, key: int, image: object, station_ids: object) -> None:
+        """Queue a text read of received image ``key`` (``rx_read_text``)."""
+        if not self._config.rx_read_text or self._closing:
+            return
+        if self._text_thread is None:
+            thread = QThread(self)
+            thread.setObjectName("text-read-thread")
+            worker = TextReadWorker()
+            worker.moveToThread(thread)
+            self._request_text_read.connect(worker.read)
+            worker.text_read.connect(self._on_picture_text)
+            thread.finished.connect(worker.deleteLater)
+            self._text_thread, self._text_worker = thread, worker
+            thread.start()
+        self._request_text_read.emit(key, image, station_ids)
+
+    @Slot(int, object)
+    def _on_picture_text(self, key: int, text: object) -> None:
+        """Show what was read on received image ``key`` and offer its call to the log form."""
+        if self._closing or not hasattr(text, "sender_call"):
+            return
+        sender = text.sender_call(self._config.callsign or "")
+        self._rx_panel.set_picture_text(key, text, sender)
+        dlg = self._capture_form_for(key)
+        if dlg is not None and sender:
+            dlg.suggest_callsign(sender, source="text")
 
     def _open_capture_dialog(
-        self, draft: QSO, preview_image: PILImage | None, mode: object
+        self, draft: QSO, preview_image: PILImage | None, mode: object,
+        *, image_key: int | None = None,
     ) -> None:
-        """Open the window-modal LogQsoDialog for *draft*."""
+        """Open the window-modal LogQsoDialog for *draft*.
+
+        ``image_key`` is the RX gallery key of the image being logged: the
+        callsign read with it (station ID, else the picture's text) fills
+        the form, now or when it arrives.
+        """
         if (
             self._capture_context is not None
             and self._capture_context[0].isVisible()
@@ -1930,6 +1998,13 @@ class MainWindow(QMainWindow):
             return
         dlg = LogQsoDialog(draft, preview_image=preview_image, parent=self)
         self._capture_context = (dlg, preview_image, mode)
+        self._capture_image_key = image_key
+        if image_key is not None:
+            id_call, text_call, _ = self._rx_panel.image_info(image_key)
+            if text_call:
+                dlg.suggest_callsign(text_call, source="text")
+            if id_call:
+                dlg.suggest_callsign(id_call)
         dlg.finished.connect(self._on_capture_dialog_finished)
         # Window-modal + non-blocking: the RX-resume timer, rig unlock,
         # and decoder all keep running behind the dialog.
@@ -1947,6 +2022,7 @@ class MainWindow(QMainWindow):
         """
         ctx = self._capture_context
         self._capture_context = None
+        self._capture_image_key = None
         if ctx is None:
             return
         dlg, preview_image, mode = ctx
@@ -1973,7 +2049,7 @@ class MainWindow(QMainWindow):
         self._refresh_logbook_if_open()
 
     @Slot(object, object)
-    def _on_gallery_log_qso(self, image: object, mode: object) -> None:
+    def _on_gallery_log_qso(self, image: object, mode: object, key: int = -1) -> None:
         """RX-gallery *Log QSO…*: deliberately log a kept decode.
 
         Bypasses both the capture gating (an explicit click always
@@ -1991,7 +2067,8 @@ class MainWindow(QMainWindow):
             mode=mode,
             frequency_hz=self._last_rig_freq_hz,
         )
-        self._open_capture_dialog(draft, pil_image, mode)
+        self._open_capture_dialog(draft, pil_image, mode,
+                                  image_key=key if key >= 0 else None)
 
     def _trigger_update_check(self) -> None:
         """Dispatch the one-shot update check to the worker thread."""
@@ -2267,7 +2344,7 @@ class MainWindow(QMainWindow):
         # Constructor-args pattern: path lives on the worker before
         # thread.start, so we don't need QMetaObject.invokeMethod /
         # Q_ARG to ship it across the thread boundary.
-        worker = OfflineDecodeWorker(path)
+        worker = OfflineDecodeWorker(path, steer=self._config.rx_ml_steer)
         # Strong refs survive past the end of this slot so the worker
         # isn't GC'd before thread.started → worker.run fires.
         self._offline_decode_thread = thread
@@ -2279,6 +2356,8 @@ class MainWindow(QMainWindow):
         # nothing about a WAV recorded last month.
         worker.image_complete.connect(self._on_offline_image_complete)
         worker.image_complete.connect(self._on_offline_decode_complete)
+        # After each image, its station IDs (same slot as live RX).
+        worker.station_ids.connect(self._on_rx_station_ids)
         worker.error.connect(self._on_offline_decode_error)
         # One-shot cleanup: worker.finished → thread.quit → instance-attr
         # release in _on_offline_decode_thread_finished + deleteLater.
@@ -3331,6 +3410,12 @@ class MainWindow(QMainWindow):
         if self._closing:
             return
 
+        # Phase 5: read the image's text (the RX panel has just added it to
+        # the gallery: it is connected to ``image_complete`` first).
+        image_key = self._rx_panel.latest_image_key()
+        self._last_rx_image = (image_key, pil_image)
+        self._request_picture_text(image_key, pil_image, [])
+
         # v0.4: capture the reception in the logbook — gated, because
         # SSTV calling frequencies are party lines and most of what a
         # monitoring station decodes is other people's exchanges.
@@ -3371,7 +3456,8 @@ class MainWindow(QMainWindow):
             audio_path=audio_path,
             time_utc=time_utc,
         )
-        self._capture_qso(draft, pil_image, mode, draft_when_busy=engaged)
+        self._capture_qso(draft, pil_image, mode, draft_when_busy=engaged,
+                          image_key=image_key)
 
     @Slot(object, object, int)
     def _on_offline_image_complete(
@@ -4626,6 +4712,7 @@ class MainWindow(QMainWindow):
         for attr_thread, attr_worker in (
             ("_offline_encode_thread", "_offline_encode_worker"),
             ("_offline_decode_thread", "_offline_decode_worker"),
+            ("_text_thread", "_text_worker"),
         ):
             thread = getattr(self, attr_thread, None)
             if thread is None:

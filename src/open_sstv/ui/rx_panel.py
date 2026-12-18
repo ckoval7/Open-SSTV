@@ -42,7 +42,7 @@ import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -78,7 +78,7 @@ class RxPanel(QWidget):
     rx_image_selected = Signal(object)  # PIL.Image — for template {rx_image} slot
     #: v0.4: relay of the gallery's *Log QSO…* context action.
     #: MainWindow builds the draft and opens the capture dialog.
-    log_qso_requested = Signal(object, object)  # (PIL.Image, Mode)
+    log_qso_requested = Signal(object, object, int)  # (PIL.Image, Mode, gallery key)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -90,6 +90,10 @@ class RxPanel(QWidget):
         # ``resizeEvent`` scales from here rather than from the label's
         # already-scaled pixmap so the preview stays crisp on upscale.
         self._preview_source: QPixmap | None = None
+        # Phase 5 (ML assist): the gallery key of the image in the preview
+        # (None while a decode is in progress), and the text read on it.
+        self._preview_key: int | None = None
+        self._preview_text: object = None
 
         layout = QVBoxLayout(self)
 
@@ -143,6 +147,15 @@ class RxPanel(QWidget):
             "QLabel { border: 1px solid palette(mid); }"
         )
         layout.addWidget(self._preview, stretch=1)
+
+        # --- Station ID and text read on the image in the preview ---
+        self._read_label = QLabel("")
+        self._read_label.setWordWrap(True)
+        self._read_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self._read_label.setVisible(False)
+        layout.addWidget(self._read_label)
 
         # --- Status line ---
         self._status = QLabel("")
@@ -280,6 +293,7 @@ class RxPanel(QWidget):
         preview scales it down so partial decodes look natural.
         """
         self._preview_source = _pil_to_pixmap(image)
+        self._set_preview_key(None)
         self._update_preview_pixmap()
         self._preview.setText("")
         pct = lines_decoded * 100 // lines_total if lines_total else 0
@@ -299,9 +313,9 @@ class RxPanel(QWidget):
         owned by this thread — safe to convert directly.
         """
         self._preview_source = _pil_to_pixmap(image)
+        self._set_preview_key(self._gallery.add_image(image, mode))
         self._update_preview_pixmap()
         self._preview.setText("")
-        self._gallery.add_image(image, mode)
         self._set_status_text(
             f"Decoded {mode.value} ({image.width}×{image.height}, "
             f"VIS 0x{vis_code:02X})"
@@ -309,6 +323,45 @@ class RxPanel(QWidget):
         self._current_mode = mode
         self._current_pil_image = image
         self._save_btn.setEnabled(True)
+
+    def latest_image_key(self) -> int:
+        """The gallery key of the image ``show_image_complete`` added last."""
+        return self._gallery.last_key
+
+    def image_info(self, key: int | None) -> tuple[str | None, str | None, object]:
+        """``(station-ID call, call from the text, PictureText)`` for gallery image ``key``."""
+        return self._gallery.info(key)
+
+    def set_station_call(self, key: int, call: str) -> None:
+        """Record the trusted station-ID call sent with gallery image ``key``."""
+        self._gallery.set_station_call(key, call)
+        if key == self._preview_key:
+            self._refresh_read_label()
+
+    def set_picture_text(self, key: int, text: object, sender_call: str | None) -> None:
+        """Record the ``PictureText`` read on gallery image ``key``; outline it
+        on the preview when that image is shown."""
+        self._gallery.set_text(key, text, sender_call)
+        if key == self._preview_key:
+            self._preview_text = text
+            self._update_preview_pixmap()
+            self._refresh_read_label()
+
+    def _set_preview_key(self, key: int | None) -> None:
+        self._preview_key = key
+        self._preview_text = self._gallery.info(key)[2]
+        self._refresh_read_label()
+
+    def _refresh_read_label(self) -> None:
+        id_call, _, text = self._gallery.info(self._preview_key)
+        parts = []
+        if id_call:
+            parts.append(f"Station ID: <b>{id_call}</b>")
+        summary = text.summary() if hasattr(text, "summary") else ""
+        if summary:
+            parts.append(f"Text: {_html_escape(summary)}")
+        self._read_label.setText(" &nbsp;·&nbsp; ".join(parts))
+        self._read_label.setVisible(bool(parts))
 
     def resizeEvent(self, event) -> None:  # noqa: N802 — Qt API
         """Rescale the preview when the panel resizes.
@@ -324,9 +377,11 @@ class RxPanel(QWidget):
         if self._preview_source is None or self._preview_source.isNull():
             return
         # v0.6.14 audit: scale at device pixels so HiDPI isn't blurry.
-        self._preview.setPixmap(
-            scaled_pixmap_for(self._preview_source, self._preview)
-        )
+        scaled = scaled_pixmap_for(self._preview_source, self._preview)
+        reads = getattr(self._preview_text, "confident", ())
+        if reads:
+            _outline_text(scaled, self._preview_source.width(), reads)
+        self._preview.setPixmap(scaled)
 
     @Slot(object, object)
     def _show_gallery_image(self, image: PILImage, mode: Mode) -> None:
@@ -353,6 +408,7 @@ class RxPanel(QWidget):
         # Re-hydrate StrEnum if Qt flattened it to a bare string.
         mode_enum = mode if isinstance(mode, Mode) else Mode(str(mode))
         self._preview_source = _pil_to_pixmap(image)
+        self._set_preview_key(self._gallery.active_key)
         self._update_preview_pixmap()
         self._preview.setText("")
         self._current_mode = mode_enum
@@ -384,3 +440,42 @@ class RxPanel(QWidget):
 
 
 __all__ = ["RxPanel"]
+
+
+def _html_escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _outline_text(pixmap: QPixmap, source_width: int, reads: object) -> None:
+    """Outline each text line read on the preview, with its reading above it.
+
+    ``pixmap`` is the scaled preview (device pixels); the reads' boxes are
+    in the source image's pixels, ``source_width`` wide. Drawn on the
+    preview only: saved and transmitted images stay as received.
+    """
+    if source_width <= 0:
+        return
+    k = pixmap.width() / source_width
+    dpr = pixmap.devicePixelRatio()
+    painter = QPainter(pixmap)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = QFont(painter.font())
+        font.setPixelSize(max(10, round(11 * dpr)))
+        font.setBold(True)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        colour = QColor(80, 220, 120)
+        for r in reads:  # type: ignore[attr-defined]
+            x0, y0, x1, y1 = (v * k for v in r.box)
+            painter.setPen(QPen(colour, max(1.0, 1.5 * dpr)))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(round(x0), round(y0), round(x1 - x0), round(y1 - y0))
+            tag_w = metrics.horizontalAdvance(r.text) + round(6 * dpr)
+            tag_h = metrics.height() + round(2 * dpr)
+            ty = round(y0) - tag_h if y0 >= tag_h else round(y1)
+            painter.fillRect(round(x0), ty, tag_w, tag_h, QColor(0, 0, 0, 170))
+            painter.setPen(colour)
+            painter.drawText(round(x0 + 3 * dpr), ty + metrics.ascent() + round(dpr), r.text)
+    finally:
+        painter.end()
