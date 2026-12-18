@@ -24,6 +24,7 @@
    - [Progressive Decode](#72-progressive-decode)
    - [The Image Gallery](#73-the-image-gallery)
    - [Saving Received Images](#74-saving-received-images)
+   - [Station IDs](#75-station-ids)
 8. [Transmitting Images](#8-transmitting-images)
    - [Loading an Image](#81-loading-an-image)
    - [Editing an Image](#82-editing-an-image)
@@ -158,6 +159,27 @@ Two headless CLI tools are available for use without the GUI, useful on headless
 
 These tools do not require PySide6 or a display and can run in any terminal.
 
+`open-sstv-decode` also prints the station IDs it finds (see
+[Station IDs](#75-station-ids)). With `--deep` it reports the FSK and CW IDs
+after each image:
+
+```
+sstv-app-decode: station ID after out.png: K3ABC (FSK ID)
+sstv-app-decode: station ID after out.png: K3ABC (CW ID "DE K3ABC")
+```
+
+Without `--deep`, or when no image decodes, it searches the whole
+recording for FSK IDs, so a recording too weak for a picture can still
+show who sent it. CW needs to know where the picture ends, so only
+`--deep` reads it.
+
+```
+sstv-app-decode: station ID at 25.5 s: W1XYZ (FSK ID)
+```
+
+An ID it doesn't trust ends in ", unconfirmed", for example
+`K3ABC (FSK ID, unconfirmed)`. Use `-q` to hide these lines.
+
 ---
 
 ## 4. Quick Start
@@ -284,6 +306,31 @@ There are several ways to save a decoded image:
 - Enable **auto-save** in Settings (Images tab). When auto-save is on, every completed decode is saved automatically to your configured save directory. Files are named with the mode and a timestamp, for example `sstv_robot_36_20260413_143022.png`.
 
 The default save directory is `~/Pictures/open_sstv`. You can change this in **File > Settings > Images**.
+
+### 7.5 Station IDs
+
+Many stations send their callsign after the picture, as an FSK ID (the
+short warble MMSSTV and QSSTV send), as a CW (Morse) ID, or both. Open-SSTV
+listens for them:
+
+- After a complete image, it listens for up to 20 seconds, or until the
+  next image starts.
+- After an image that was cut short, it checks that image's recording for
+  an FSK ID.
+
+When it reads an ID it trusts, the status bar shows it for 10 seconds,
+for example **Station ID: K3ABC (FSK ID)**. If the **Log QSO** dialog is
+open and its Callsign field is empty, the callsign is filled in and
+selected, so typing replaces it. A callsign you typed is never changed.
+
+An FSK ID carries a checksum, and Open-SSTV trusts it unless a fade left
+its bits unclear. A CW ID has no checksum, so it is trusted only when it
+reads cleanly and contains a valid callsign. On a fading path, CW often
+doesn't qualify. IDs it doesn't trust aren't shown.
+
+Not yet supported: entries saved by **Log QSOs silently** are written
+when the image completes, before the ID arrives, so they don't get the
+callsign. **Decode Audio** and the gallery don't show IDs yet.
 
 ---
 

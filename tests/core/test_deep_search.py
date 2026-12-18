@@ -178,3 +178,16 @@ def test_denoise_brings_a_weak_image_closer_to_the_picture() -> None:
         assert len(found) == 1 and found[0].complete
         errors.append(np.mean(np.abs(np.asarray(found[0].image, dtype=float) - clean)))
     assert errors[0] < 0.7 * errors[1]
+
+
+def test_station_ids_after_an_image() -> None:
+    from open_sstv.core.cw import make_cw  # noqa: PLC0415
+    from open_sstv.core.fskid import make_fskid  # noqa: PLC0415
+
+    pcm, _ = _audio(Mode.ROBOT_36)
+    cw = make_cw("DE K3ABC", wpm=25, tone_hz=900, sample_rate=FS).astype(np.float64) / 32767 * 0.5
+    x = np.concatenate((_gap(2), pcm, _gap(0.4), make_fskid("K3ABC", FS), _gap(0.5), cw, _gap(3)))
+    (img,) = deep_search(_noisy(x, 10.0), FS)
+    assert img.end_s == pytest.approx(2 + pcm.size / FS, abs=0.1)
+    assert [(s.kind, s.call) for s in img.station_ids] == [("fsk", "K3ABC"), ("cw", "K3ABC")]
+    assert deep_search(_noisy(x, 10.0), FS, station_ids=False)[0].station_ids == ()

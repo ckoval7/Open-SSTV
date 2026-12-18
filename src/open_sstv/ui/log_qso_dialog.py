@@ -234,6 +234,18 @@ class LogQsoDialog(QDialog):
         q.comment = self._comment.text().strip()
         return q
 
+    def suggest_callsign(self, call: str) -> bool:
+        """Fill the callsign with ``call`` from the station's ID, if still empty.
+
+        Never overwrites what the operator typed. The text is selected, so
+        typing replaces it. Returns True when the field was filled.
+        """
+        if self._callsign.text().strip() or not call:
+            return False
+        self._callsign.setText(call.upper())
+        self._callsign.selectAll()
+        return True
+
     @property
     def save_and_new(self) -> bool:
         """True when the dialog was accepted via *Save & New*."""

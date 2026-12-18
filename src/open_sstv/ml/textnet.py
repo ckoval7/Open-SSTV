@@ -29,6 +29,8 @@ from open_sstv.core import callsign
 from open_sstv.ml import runtime as rt
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from numpy.typing import NDArray
 
 # Index 0 is the CTC blank. Lower case is read as upper case; Ø is the
@@ -46,6 +48,11 @@ GRAMMAR_WEIGHT = 1.0
 # guess. On generated validation lines, 92 % of the callsigns read at 0.9
 # or above are right, and 80 % of the right ones clear it.
 CONFIDENT = 0.9
+#: A station-ID call may replace a word within this many edits of it ...
+ID_EDITS = 2
+#: ... when the picture supports the call to within this many nats of the
+#: reading (calibrated in training/textnet/id_prior_study.py).
+ID_MARGIN = 4.0
 REC_FILES = ("textnet_rec.npz", "textnet_rec2.npz")  # an ensemble; missing files are skipped
 DET_FILE = "textnet_det.npz"
 _LUMA = np.array([0.299, 0.587, 0.114], np.float32)
@@ -61,11 +68,15 @@ class TextRead:
     log_prob: float  # CTC log-likelihood of the reading
     grammar: float  # callsign.score of the reading
     weakest: float  # lowest probability among the characters on the best path, 0–1
+    id_match: str | None = None  # a station-ID callsign this line agrees with
 
     @property
     def confident(self) -> bool:
-        """True when the reading clears ``CONFIDENT``; show others as guesses or not at all."""
-        return self.confidence >= CONFIDENT
+        """True when the reading clears ``CONFIDENT`` or a station ID confirms it.
+
+        Show other readings as guesses or not at all.
+        """
+        return self.confidence >= CONFIDENT or self.id_match is not None
 
 
 def encode_label(text: str) -> list[int]:
@@ -343,28 +354,79 @@ def read_logits(rec: rt.Weights | tuple[rt.Weights, ...], crop: NDArray) -> NDAr
     return (np.logaddexp.reduce(np.stack(lps), axis=0) - math.log(len(lps))).astype(np.float32)
 
 
+def _edits(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def apply_ids(logp: NDArray, text: str, log_prob: float, calls: Sequence[str],
+              margin: float = ID_MARGIN) -> tuple[str, float, str | None]:
+    """Let station-ID callsigns correct a reading, where the pixels allow it.
+
+    A word of ``text`` within ``ID_EDITS`` edits of one of ``calls`` is
+    replaced by that call when the line's CTC likelihood of the result
+    (``ctc_log_likelihood``) is no more than ``margin`` nats below the
+    reading's: the picture must support the call, so an ID cannot write
+    text that is not there. A word equal to a call confirms it unchanged.
+    Returns the text, its log-likelihood, and the call matched (or
+    ``None``).
+    """
+    words = text.split()
+    norm = [callsign.normalize(c) for c in calls]
+    best: tuple[float, str, str] | None = None
+    for i, w in enumerate(words):
+        for c in norm:
+            if w == c:
+                return text, log_prob, c
+            if _edits(w, c) > ID_EDITS or abs(len(w) - len(c)) > 1:
+                continue
+            alt = " ".join(words[:i] + [c] + words[i + 1 :])
+            lp = ctc_log_likelihood(logp, alt)
+            if lp >= log_prob - margin and (best is None or lp > best[0]):
+                best = (lp, alt, c)
+    if best is None:
+        return text, log_prob, None
+    return best[1], best[0], best[2]
+
+
 def read_line(rgb: NDArray, box: tuple[int, int, int, int],
               rec: rt.Weights | tuple[rt.Weights, ...] | None = None, *,
-              beam: int = 12) -> TextRead | None:
-    """Read the text in ``box``; ``None`` without recognizer weights."""
+              beam: int = 12, known_calls: Sequence[str] = ()) -> TextRead | None:
+    """Read the text in ``box``; ``None`` without recognizer weights.
+
+    ``known_calls`` are callsigns from the station's FSK or CW ID; a
+    reading close to one is checked against it (``apply_ids``).
+    """
     rec = rec or _recognizers()
     if not rec:
         return None
     logp = read_logits(rec, crop_line(rgb, box))
     text, lp, g = rerank(beam_search(logp, beam=beam))
+    match = None
+    if known_calls and text:
+        text, lp, match = apply_ids(logp, text, lp, known_calls)
+        g = callsign.score(text)
     n = max(1, len(text))
     return TextRead(text, tuple(int(v) for v in box), float(math.exp(lp / n)), float(lp), float(g),
-                    weakest(logp))
+                    weakest(logp), match)
 
 
 def read_text(rgb: NDArray,
               weights: tuple[rt.Weights, rt.Weights | tuple[rt.Weights, ...]] | None = None,
-              *, min_confidence: float = 0.0, min_weakest: float = 0.0) -> list[TextRead]:
+              *, min_confidence: float = 0.0, min_weakest: float = 0.0,
+              known_calls: Sequence[str] = ()) -> list[TextRead]:
     """Find and read every text line on ``rgb`` (``(H, W, 3)`` uint8), top to bottom.
 
     Readings below ``min_confidence`` (the per-character geometric mean) or
     ``min_weakest`` (the doubtful-character score, ``TextRead.weakest``)
-    are dropped. Return an empty list when the weights are not shipped.
+    are dropped. ``known_calls`` are callsigns from the sender's station
+    ID (``core.station_id``), passed to ``read_line``. Return an empty
+    list when the weights are not shipped.
     """
     weights = weights or load_weights()
     if weights is None:
@@ -373,7 +435,7 @@ def read_text(rgb: NDArray,
     rgb = np.asarray(rgb)
     out = []
     for box, _ in boxes_from_map(detect_map(det, rgb), rgb.shape[:2]):
-        r = read_line(rgb, box, rec)
+        r = read_line(rgb, box, rec, known_calls=known_calls)
         if r is not None and r.text and r.confidence >= min_confidence and r.weakest >= min_weakest:
             out.append(r)
     return sorted(out, key=lambda r: (r.box[1], r.box[0]))
@@ -394,8 +456,8 @@ def legibility(reads: list[TextRead]) -> float:
 
 
 __all__ = [
-    "CHARSET", "CONFIDENT", "CROP_H", "N_CLASSES", "TextRead", "beam_search", "boxes_from_map",
-    "crop_line", "ctc_log_likelihood", "detect_map", "encode_label", "greedy", "label_ok",
-    "legibility", "load_weights", "merge_boxes", "read_line", "read_logits", "read_text",
-    "recognize_logits", "rerank", "weakest",
+    "CHARSET", "CONFIDENT", "CROP_H", "ID_EDITS", "ID_MARGIN", "N_CLASSES", "TextRead",
+    "apply_ids", "beam_search", "boxes_from_map", "crop_line", "ctc_log_likelihood", "detect_map",
+    "encode_label", "greedy", "label_ok", "legibility", "load_weights", "merge_boxes", "read_line",
+    "read_logits", "read_text", "recognize_logits", "rerank", "weakest",
 ]

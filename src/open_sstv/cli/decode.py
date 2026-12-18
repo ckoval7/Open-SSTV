@@ -128,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
             "sstv-app-decode: no SSTV header found, or unsupported mode",
             file=sys.stderr,
         )
+        _print_fsk_scan(samples, fs, args.quiet)
         return 1
 
     # M-9 (audit 4.7/v0.2.9): if the user didn't pass ``-o``, build a
@@ -149,7 +150,29 @@ def main(argv: list[str] | None = None) -> int:
             f"(mode={result.mode.value}, vis=0x{result.vis_code:02x}, "
             f"size={result.image.size[0]}x{result.image.size[1]})"
         )
+    _print_fsk_scan(samples, fs, args.quiet)
     return 0
+
+
+def _describe_id(sid: object) -> str:
+    """One station ID for the console: the call, and the CW text when it says more."""
+    from open_sstv.core.station_id import StationId  # noqa: PLC0415
+
+    assert isinstance(sid, StationId)
+    unsure = "" if sid.trusted else ", unconfirmed"
+    if sid.kind == "fsk":
+        return f"{sid.text} (FSK ID{unsure})"
+    return f"{sid.call} (CW ID \"{sid.text}\"{unsure})"
+
+
+def _print_fsk_scan(samples: np.ndarray, fs: int, quiet: bool) -> None:
+    """Print the FSK IDs anywhere in the recording (CW needs a picture's end)."""
+    if quiet:
+        return
+    from open_sstv.core.station_id import scan_fsk_ids  # noqa: PLC0415
+
+    for sid in scan_fsk_ids(samples, fs):
+        print(f"sstv-app-decode: station ID at {sid.start_s:.1f} s: {_describe_id(sid)}")
 
 
 def _default_output(mode_name: str) -> Path:
@@ -176,6 +199,7 @@ def _main_deep(args: argparse.Namespace, samples: np.ndarray, fs: int) -> int:
     found = deep_search(samples, fs, denoise=not args.no_denoise)
     if not found:
         print("sstv-app-decode: no SSTV image found", file=sys.stderr)
+        _print_fsk_scan(samples, fs, args.quiet)
         return 1
     base = args.output or _default_output(found[0].mode.value)
     for i, img in enumerate(found, start=1):
@@ -192,6 +216,8 @@ def _main_deep(args: argparse.Namespace, samples: np.ndarray, fs: int) -> int:
                 f"from {'VIS' if img.source == 'vis' else 'line sync'} at "
                 f"{img.start_s:.1f} s, {rows})"
             )
+            for sid in img.station_ids:
+                print(f"sstv-app-decode: station ID after {path.name}: {_describe_id(sid)}")
     return 0
 
 

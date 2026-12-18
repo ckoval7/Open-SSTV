@@ -38,6 +38,16 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Save audio for partial images.** Turn on "Save audio file alongside
   each decoded image" to keep the recording even when a fade cuts the
   image short.
+- **Station IDs after the picture.** Open-SSTV now reads the FSK ID
+  (MMSSTV and QSSTV format) and the CW ID that many stations send after an
+  image. A trusted ID appears in the status bar and fills an empty
+  Callsign field in the Log QSO dialog; it never replaces a callsign you
+  typed. `open-sstv-decode` prints the IDs it finds, including FSK IDs in
+  recordings whose picture didn't decode. In 200 on-air recordings, it
+  read trusted IDs after 15 of 166 decoded images, from 11 stations. On
+  the HF channel simulator (21 channel types, −5 to 20 dB SNR, 840
+  trials), it read a trusted FSK ID in 65 % of trials, with 1 wrong. CW
+  IDs on fading paths are often too broken to trust and aren't shown.
 
 ### Changed
 

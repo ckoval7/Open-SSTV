@@ -1236,6 +1236,7 @@ class MainWindow(QMainWindow):
         self._rx_worker.rx_audio_ready.connect(self._on_rx_audio_ready)
         self._rx_worker.image_complete.connect(self._rx_panel.show_image_complete)
         self._rx_worker.image_complete.connect(self._on_rx_image_complete)
+        self._rx_worker.station_ids.connect(self._on_rx_station_ids)
         self._rx_worker.status_update.connect(self._on_rx_status_update)
         self._rx_worker.error.connect(self._on_rx_error)
         self._rx_worker.error_occurred.connect(self._handle_worker_error)
@@ -1893,6 +1894,26 @@ class MainWindow(QMainWindow):
             )
             return
         self._open_capture_dialog(draft, preview_image, mode)
+
+    @Slot(object)
+    def _on_rx_station_ids(self, ids: object) -> None:
+        """Show the station ID read after an image; fill an open log form with it.
+
+        ``ids`` is the ``RxWorker.station_ids`` list. Only trusted IDs are
+        shown (``core.station_id``); an FSK ID is checksummed and preferred.
+        """
+        from open_sstv.core.station_id import StationId, callsigns  # noqa: PLC0415
+
+        found = [s for s in ids if isinstance(s, StationId)] if isinstance(ids, list) else []
+        calls = callsigns(found)
+        if not calls or self._closing:
+            return
+        kinds = " + ".join(
+            sorted({s.kind.upper() for s in found if s.trusted and calls[0] in s.calls})
+        )
+        self.statusBar().showMessage(f"Station ID: {calls[0]} ({kinds} ID)", 10000)
+        if self._capture_context is not None and self._capture_context[0].isVisible():
+            self._capture_context[0].suggest_callsign(calls[0])
 
     def _open_capture_dialog(
         self, draft: QSO, preview_image: PILImage | None, mode: object

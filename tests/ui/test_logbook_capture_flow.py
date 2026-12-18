@@ -75,6 +75,34 @@ class TestRxCapture:
         assert q.frequency_hz == 14_230_000
         dlg.reject()
 
+    def test_station_id_fills_the_open_dialog(
+        self, qtbot, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, patched_audio
+    ) -> None:
+        from open_sstv.core.station_id import StationId
+
+        window = _make_window(qtbot, monkeypatch, tmp_path)
+        window._on_rx_image_complete(_rx_image(), Mode.MARTIN_M1, 44)
+        dlg = window._capture_context[0]
+        cw = StationId("cw", "DE VE3XYZ", ("VE3XYZ",), 2.0, 6.0, 0.9)
+        fsk = StationId("fsk", "K3ABC", ("K3ABC",), 1.0, 2.0, 1.1)
+        window._on_rx_station_ids([cw, fsk])
+        assert dlg._callsign.text() == "K3ABC"  # FSK is checksummed: it wins
+        assert "K3ABC" in window.statusBar().currentMessage()
+        dlg.reject()
+
+    def test_station_id_never_overwrites_a_typed_call(
+        self, qtbot, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, patched_audio
+    ) -> None:
+        from open_sstv.core.station_id import StationId
+
+        window = _make_window(qtbot, monkeypatch, tmp_path)
+        window._on_rx_image_complete(_rx_image(), Mode.MARTIN_M1, 44)
+        dlg = window._capture_context[0]
+        dlg._callsign.setText("W1AW")
+        window._on_rx_station_ids([StationId("fsk", "K3ABC", ("K3ABC",), 1.0, 2.0, 1.1)])
+        assert dlg._callsign.text() == "W1AW"
+        dlg.reject()
+
     def test_save_writes_row_and_image(
         self, qtbot, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, patched_audio
     ) -> None:

@@ -123,56 +123,33 @@ refresh in the User Guide.
 
 ## RX-side callsign auto-detection (FSKID / CW ID)
 
-Captured 2026-05-28 during v0.4 (logbook) planning.
+Captured 2026-05-28 during v0.4 (logbook) planning, when it was deferred.
+Receive-side reading of both IDs is now implemented (`core/fskid.py`,
+`core/cwid.py`, `core/station_id.py`; design and results in
+`docs/ml-assist-design.md`, "Phase 4.5"). After a complete image the
+receiver listens up to 20 s for an FSK ID and a CW ID; after an image the
+watchdog cuts short it scans the recording for an FSK ID. A trusted ID
+shows in the status bar and fills an empty callsign in the open Log QSO
+dialog. `open-sstv-decode` prints the IDs it finds.
 
-Considered for v0.4.0 and **deferred**.  Worth revisiting if user
-feedback shows operators frequently logging stations whose callsign
-would have been recoverable from FSKID or CW ID embedded in the
-audio.
+TX-side CW ID was also listed here; it exists (`cw_id_enabled`,
+`TxWorker.set_cw_id`).
 
-### Why deferred from v0.4
+### Still open
 
-- **Sender opt-in problem.**  FSKID is supported by MMSSTV, RX-SSTV,
-  QSSTV, MultiPSK, ChromaPIX, MultiScan — but a meaningful fraction
-  of operators disable it (adds 5–10 s to TX, redundant with voice
-  ID or with the callsign already baked into the image by a
-  template overlay).  Net effect: auto-population would succeed only
-  for an unpredictable fraction of contacts.
-- **CW ID needs its own DSP project.**  More universally *heard*
-  than FSKID, but machine-decoding it means writing a CW decoder —
-  a multi-day feature on its own.
-- **Manual entry is honest.**  v0.4 ships with a 3-line callsign
-  input.  No worse than every other ham logger.
-- **Image-embedded callsign already exists.**  Template system lets
-  the sender bake the callsign into the picture — the most
-  universally readable form.
-
-### What would change the calculus
-
-- User feedback citing specific FSKID-active QSOs they'd want
-  auto-logged.
-- A well-tested FSKID decoder library appearing in the Python
-  ecosystem (avoids writing from scratch).
-- Decision to ship a CW decoder for other reasons (CW practice
-  mode, beacon decoding) — then FSKID-style audio decode becomes
-  the cheaper add-on.
-
-### Related but distinct: TX-side CW ID injection
-
-Separate question: should Open-SSTV inject a CW ID at the end of TX
-for FCC §97.119 compliance?  Today operators handle this with voice
-between transmissions, or rely on the template overlay to satisfy
-the "machine-readable" interpretation.  Candidate for v0.5 or v0.6;
-not blocking logbook work in v0.4.
-
-### Rough effort estimate
-
-- RX-side FSKID decoder + auto-fill wiring: **3–5 days** including
-  corpus testing on real FSKID samples.
-- RX-side CW ID decoder: **5–7 days** (Morse decoding is its own
-  rabbit hole — variable WPM, noisy conditions).
-- TX-side CW ID injection: **1–2 days** (much simpler than decode;
-  just emit a CW tone train at end of PySSTV-generated audio).
+- **CW through fading.** Fading chops marks and merges spaces into other
+  letters while the timing still fits whole Morse units, so most CW reads
+  on fading paths are only hints, not shown as the sender's call. A
+  decoder that rides the fades without reading noise as marks between
+  words would make CW IDs useful on HF.
+- **Auto-logged rows.** "Log QSOs silently" saves the row when the image
+  completes, before the ID arrives. Fill the callsign in afterwards when
+  the row's callsign is still empty.
+- **Show IDs in Decode Audio and the gallery.** `deep_search` already
+  returns them (`DeepImage.station_ids`); the offline worker and the
+  gallery don't show them yet.
+- **Send an FSK ID on transmit.** `core.fskid.make_fskid` builds the
+  audio; no TX setting uses it.
 
 ---
 

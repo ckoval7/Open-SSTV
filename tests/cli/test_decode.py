@@ -250,3 +250,27 @@ def test_cli_deep_no_denoise(robot36_wav: Path, tmp_path: Path) -> None:
     out = tmp_path / "raw.png"
     assert decode_main([str(robot36_wav), "-o", str(out), "--deep", "--no-denoise", "-q"]) == 0
     assert Image.open(out).size == (320, 240)
+
+
+def test_cli_reports_a_station_id(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """An FSK ID after the picture is printed, with ``--deep`` and without."""
+    from open_sstv.core.encoder import encode
+    from open_sstv.core.fskid import make_fskid
+    from open_sstv.core.modes import Mode
+
+    fs = 48_000
+    pic = encode(Image.new("RGB", (320, 240), (40, 90, 160)), Mode.ROBOT_36, sample_rate=fs)
+    x = np.concatenate((np.zeros(fs), pic.astype(np.float64) / 32768, np.zeros(fs // 2),
+                        make_fskid("K3ABC", fs), np.zeros(fs)))
+    wav = tmp_path / "id.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(fs)
+        w.writeframes((np.clip(x, -1, 1) * 32767).astype(np.int16).tobytes())
+    for extra in ([], ["--deep"]):
+        assert decode_main([str(wav), "-o", str(tmp_path / "out.png"), *extra]) == 0
+        assert "station ID" in capsys.readouterr().out
+        out = (tmp_path / "out.png")
+        assert out.exists()
+        out.unlink()

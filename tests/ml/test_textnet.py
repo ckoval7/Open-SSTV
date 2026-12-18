@@ -155,3 +155,42 @@ def test_shipped_weights_read_a_rendered_line(text, size):
 def test_shipped_weights_read_nothing_in_noise():
     rgb = np.random.default_rng(1).integers(0, 256, (256, 320, 3), dtype=np.uint8)
     assert not [r for r in tn.read_text(rgb) if r.confident]
+
+
+def test_station_id_confirms_a_reading_that_matches():
+    lp = _logp("K_3_A_B_C")
+    text, _, match = tn.apply_ids(lp, "K3ABC", tn.ctc_log_likelihood(lp, "K3ABC"), ["k3abc"])
+    assert (text, match) == ("K3ABC", "K3ABC")
+
+
+def test_station_id_corrects_a_doubtful_character():
+    # The second character is torn between 3 (0.5) and 8 (0.4): the ID says 8.
+    rows = []
+    for c, alt in zip("K38ABC", [None, "8", None, None, None, None], strict=True):
+        k = tn.CHARSET.index(c) + 1
+        row = np.full(tn.N_CLASSES, 0.01)
+        row[k] = 0.5 if alt else 0.9
+        if alt:
+            row[tn.CHARSET.index(alt) + 1] = 0.4
+        rows += [row / row.sum()] * 2 + [np.eye(tn.N_CLASSES)[0] * 0.9 + 0.1 / tn.N_CLASSES]
+    lp = np.log(np.array(rows))
+    lp = lp[[i for i in range(len(rows)) if i % 3 != 2 or i // 3 != 1]]  # K3 / 8ABC
+    text, lp_read, _ = tn.rerank(tn.beam_search(lp))
+    assert text.startswith("K3")
+    fixed, _, match = tn.apply_ids(lp, text, lp_read, ["K8ABC"])
+    assert (fixed, match) == ("K8ABC", "K8ABC")
+
+
+def test_station_id_cannot_write_what_the_picture_does_not_show():
+    lp = _logp("K_3_A_B_C")
+    text, lp_read, _ = tn.rerank(tn.beam_search(lp))
+    # Two edits away but unsupported by the columns: refused.
+    assert tn.apply_ids(lp, text, lp_read, ["W3AXC"]) == (text, lp_read, None)
+    # A different call altogether is not considered.
+    assert tn.apply_ids(lp, text, lp_read, ["VE7QRP"])[2] is None
+
+
+def test_a_confirmed_reading_counts_as_confident():
+    r = tn.TextRead("K3ABC", (0, 0, 1, 1), 0.5, -3.0, 2.0, 0.4, id_match="K3ABC")
+    assert r.confident
+    assert not tn.TextRead("K3ABC", (0, 0, 1, 1), 0.5, -3.0, 2.0, 0.4).confident

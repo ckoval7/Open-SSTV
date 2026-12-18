@@ -1091,3 +1091,81 @@ class TestWatchdogBudgetsHonourTheSetting:
             for mode in MODE_TABLE:
                 total, line = self._budgets(mode, floor)
                 assert total > line, f"{mode.value} @ {floor}s: total <= line"
+
+
+# === station IDs after an image (phase 4.5) ===
+
+
+def _id_transmission(fs: int, gap_after_s: float = 0.5) -> np.ndarray:
+    """A Robot 36 image, then an FSK ID and a CW ID for K3ABC, then quiet."""
+    from open_sstv.core.cw import make_cw
+    from open_sstv.core.encoder import encode
+    from open_sstv.core.fskid import make_fskid
+
+    ramp = np.linspace(0, 255, 32 * 24 * 3, dtype=np.uint8).reshape((24, 32, 3))
+    pic = encode(Image.fromarray(ramp), Mode.ROBOT_36, sample_rate=fs).astype(np.float64) / 32768
+    cw = make_cw("DE K3ABC", wpm=25, tone_hz=900, sample_rate=fs).astype(np.float64) / 32767 * 0.5
+    x = np.concatenate((np.zeros(fs), pic, np.zeros(int(gap_after_s * fs)),
+                        make_fskid("K3ABC", fs), np.zeros(fs // 2), cw, np.zeros(fs)))
+    return x + np.random.default_rng(0).normal(0, 0.01, x.size)
+
+
+def _feed(worker: RxWorker, x: np.ndarray, chunk: int = 4096) -> None:
+    for start in range(0, x.size, chunk):
+        worker.feed_chunk(x[start : start + chunk])
+
+
+def test_station_ids_follow_a_complete_image(qapp) -> None:
+    from open_sstv.core.station_id import LISTEN_S
+
+    fs = 48_000
+    worker = RxWorker(sample_rate=fs, flush_samples=fs // 2)
+    log = _record_signals(worker)
+    got: list = []
+    worker.station_ids.connect(got.append)
+    _feed(worker, _id_transmission(fs))
+    assert len(log["image_complete"]) == 1
+    assert got == []  # still listening: LISTEN_S has not passed
+    _feed(worker, np.zeros(int(LISTEN_S * fs)))
+    assert len(got) == 1
+    assert [(s.kind, s.call) for s in got[0]] == [("fsk", "K3ABC"), ("cw", "K3ABC")]
+
+
+def test_reset_drops_a_pending_station_id(qapp) -> None:
+    from open_sstv.core.station_id import LISTEN_S
+
+    fs = 48_000
+    worker = RxWorker(sample_rate=fs, flush_samples=fs // 2)
+    got: list = []
+    worker.station_ids.connect(got.append)
+    _feed(worker, _id_transmission(fs))
+    worker.reset()
+    _feed(worker, np.zeros(int(LISTEN_S * fs)))
+    assert got == []
+
+
+def test_tx_ends_the_listen_early(qapp) -> None:
+    fs = 48_000
+    worker = RxWorker(sample_rate=fs, flush_samples=fs // 2)
+    got: list = []
+    worker.station_ids.connect(got.append)
+    _feed(worker, _id_transmission(fs))
+    worker.flush()
+    worker.set_tx_active(True)
+    assert len(got) == 1
+    assert got[0][0].call == "K3ABC"
+
+
+def test_a_cut_short_image_is_scanned_for_an_fsk_id(qapp) -> None:
+    from open_sstv.core.fskid import make_fskid
+
+    fs = 48_000
+    worker = RxWorker(sample_rate=fs, flush_samples=1)
+    worker._decoding_mode = Mode.ROBOT_36
+    worker._last_progress_image = Image.new("RGB", (320, 240))
+    worker._last_progress_lines = 120
+    got: list = []
+    worker.station_ids.connect(got.append)
+    raw = np.concatenate((np.zeros(fs), make_fskid("W1AW", fs), np.zeros(fs)))
+    assert worker._keep_partial_image(raw)
+    assert [s.call for s in got[0]] == ["W1AW"]

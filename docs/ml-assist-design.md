@@ -128,10 +128,13 @@ distributions are averaged before the offset is chosen.
   seeds are averaged.
 - **Decoding:** CTC prefix beam search (beam 12). The candidates are
   reranked by the stage 5 grammar (`callsign.score`), weighted by the
-  number of tokens. Priors from the user's log or a CW ID are not used yet.
+  number of tokens. A callsign from the sender's FSK or CW ID can correct
+  a reading the pixels support (phase 4.5); priors from the user's log are
+  not used yet.
 - **Confidence:** each read carries `exp(log p / n)` over its columns and
   the weakest column's top probability. Only reads at `CONFIDENT` (0.9) or
-  above are presented as text; the rest are flagged as uncertain. This is
+  above, or confirmed by a station ID, are presented as text; the rest are
+  flagged as uncertain. This is
   the "no hallucination" rule for text: the model may fail to read, but a
   read it calls confident is right 92 % of the time on validation.
 - **Critic (tried, not used):** the grammar-weighted likelihood of the
@@ -289,7 +292,11 @@ src/open_sstv/core/text_regions.py   text map (model input)
 src/open_sstv/core/callsign.py       grammar: calls, grids, reports, repairs
 src/open_sstv/ml/runtime.py          NumPy ops + .npz loader
 src/open_sstv/ml/linenet.py          feature extraction + LineNet forward
-src/open_sstv/ml/textnet.py          detector, recognizer, CTC beam
+src/open_sstv/ml/textnet.py          detector, recognizer, CTC beam,
+                                     station-ID prior (apply_ids)
+src/open_sstv/core/fskid.py          FSK ID: encoder, decoder
+src/open_sstv/core/cwid.py           CW ID decoder
+src/open_sstv/core/station_id.py     the IDs after a picture, trust
 src/open_sstv/ml/weights/*.npz       shipped weights (LineNet: 2 × 2.9 MB;
                                      TextNet: 0.4 MB detector,
                                      2 × 3.0 MB recognizers)
@@ -297,10 +304,13 @@ training/                            torch models, datagen, train loops,
                                      export, parity checks (not packaged)
 training/linenet/                    make_data (features + labels), model,
                                      train (exports linenet.npz)
+training/eval_station_ids.py         FSK and CW IDs on every hfchannel
+                                     preset
 training/textnet/                    make_data (decoded pictures aligned
                                      to the clean ones), synth (degraded
                                      text lines), model, train_rec,
-                                     train_det, eval_real, critic_study
+                                     train_det, eval_real, critic_study,
+                                     id_prior_study
 training/oracle_timing.py            restore PSNR with oracle and LineNet
                                      timing on the validation shard
 training/bench.py                    scoring: hfchannel corpus, callsign-card
@@ -423,11 +433,7 @@ usable). The tracker is within 0.25 ms of the dominant path on 72 % of
 lines; LineNet on 92 %.
 
 **What the steer is worth.** Restore PSNR on `val_shard2`
-(`training/textnet/                    make_data (decoded pictures aligned
-                                     to the clean ones), synth (degraded
-                                     text lines), model, train_rec,
-                                     train_det, eval_real, critic_study
-training/oracle_timing.py --all`), against the tracker and the oracles:
+(`training/oracle_timing.py --all`), against the tracker and the oracles:
 
 | channel | n | tracker | LineNet | dominant at sync | dominant over the line |
 |---|---|---|---|---|---|
@@ -554,6 +560,102 @@ Heavy flutter and impulsive noise (`polar_flutter`, `contest`,
 lean on the ham-vocabulary grammar and read worse than calls and
 exchanges.
 
+## Phase 4.5 results: station IDs (18 Dec 2026)
+
+Many senders key their callsign after the picture: an FSK ID (MMSSTV's
+format, read by QSSTV), a CW ID, or both, FSK first. Both are decoded
+from the audio, and the call feeds the RX log form and TextNet.
+
+**FSK ID** (`core/fskid.py`). The format, from QSSTV's receiver: 22 ms
+bits, 1900 Hz = 1 and 2100 Hz = 0; 6-bit characters (ASCII − 0x20), LSB
+first; a 1500/2100/1900 Hz leader, start symbol 0x2A, the call, end 0x01,
+and an XOR checksum of the call. The decoder computes coherent tone power
+over each bit window at 13 tuning offsets (±150 Hz), finds the start
+symbol at every timing, and keeps frames whose characters are callsign
+characters, whose checksum matches and whose text parses as a callsign.
+A frame's score is its mean bit margin minus a quarter of the leader's
+(the 2100 Hz leader reads near −1); 0.72 is the floor. On 824 recordings
+(corpus, card corpus, on air), picture audio that passes everything else
+scores 0.69 at most, and real on-air IDs score 0.77 and up. In white
+noise it reads every ID down to −5 dB and 70 % at −8 dB, below where
+pictures stop decoding.
+
+**CW ID** (`core/cwid.py`). A whitened spectrogram (each frame divided by
+its median across frequency, so crashes cancel) picks the tone that swings
+most between key-down and key-up. The envelope (8 ms, then half a Morse
+unit once the speed is known) is thresholded half way in amplitude, which
+keeps mark lengths unbiased at any SNR. The unit is fitted to all run
+lengths, and the marks and spaces become text through `core.cw`'s table.
+A neighbour is not an ID: the tone must start within 2.5 s of the
+picture's end, must not stand as a narrow line during the 2 s before it,
+and must be within 12 dB of the picture's level.
+
+**Trust** (`core/station_id.py`, scored by `training/eval_station_ids.py`:
+the end of a real Martin M1 picture, then both IDs at the picture's
+power, through every hfchannel preset at −5 to 20 dB, 8 trials each, plus
+the same channels with no ID):
+
+| | read right and trusted | wrong and trusted | trusted with no ID sent |
+|---|---|---|---|
+| FSK, at most one weak bit | 65 % of 840 | 1 | 0 |
+| CW, quality ≥ 0.8 | 4 % | 1 | 1 (a CW neighbour) |
+
+The checksum alone let 15 wrong FSK reads through: a deep fade passes a
+6-bit XOR about once in 64. All but 27 of the 574 right reads had at most
+one bit with a margin under 0.3; all but one of the wrong ones had more.
+CW does not survive fading: chopped marks and merged spaces read as other
+letters while still fitting whole units, so the quality score cannot tell
+them apart (at 0.6, 181 right and 95 wrong). Following the key-down level
+locally, to ride the fades, read noise as marks between words and did
+worse (81 right). So untrusted reads are hints: not shown as the sender's
+call, but passed to TextNet, which only takes a call the pixels support.
+
+Trusted FSK by preset at 10 dB: 1.0 on `awgn`, the quiet and moderate
+Watterson paths and most scenarios; 0.75 on `itu_high_moderate`,
+`itu_low_disturbed` and `polar_flutter`; 0.62 on `summer_qrn`; 0.12 on
+`contest` and `itu_high_disturbed` (impulsive noise, 30 Hz spread).
+
+**On air.** 200 recordings, through `deep_search`: trusted IDs after 15 of
+the 166 decoded pictures, from 11 stations; where a station sent both,
+FSK and CW agreed. One more FSK read has weak bits and is a
+hint. FSK IDs were also read in recordings whose picture did not decode,
+so the CLI scans the whole recording for them.
+
+**Where IDs are used.**
+
+- `deep_search` reads the IDs after each picture into
+  `DeepImage.station_ids` (with `DeepImage.end_s`) before searching the
+  rest of the recording for pictures without a header: an ID's tones had
+  been decoded as a 42-line Scottie S2 picture.
+- The decode CLI prints them (`--deep` after each picture; otherwise, and
+  when no picture decodes, a whole-recording FSK scan). Hints are marked
+  unconfirmed.
+- Live RX: `ImageComplete.end_sample` gives the picture's end in the
+  retained recording; `RxWorker` keeps 3 s before it and listens up to
+  `LISTEN_S` (20 s) or the next picture, then emits `station_ids`. A
+  picture the watchdog cuts short has its recording scanned for FSK. The
+  main window shows trusted IDs in the status bar and fills an empty
+  callsign in the open log form; it never overwrites a typed one.
+- TextNet (`textnet.apply_ids`): a word within 2 edits of an ID's call is
+  replaced by the call when the line's CTC likelihood of the result is no
+  more than `ID_MARGIN` (4 nats) below the reading's, and such a line
+  counts as confident. On 1,115 validation lines with a callsign
+  (`training/textnet/id_prior_study.py`):
+
+  | margin (nats) | calls right | lines exact | wrong-ID rewrites |
+  |---|---|---|---|
+  | no ID | 0.364 | 0.343 | |
+  | 2 | 0.439 | 0.401 | 0 |
+  | 4 | 0.494 | 0.447 | 1 |
+  | 8 | 0.524 | 0.473 | 1 |
+
+  The fixes come from readings within 1–2 edits of the call; most
+  remaining misses are lines too garbled to be near it.
+
+**Open:** CW through fading; filling rows that auto-log writes before the
+ID arrives; showing IDs in Decode Audio and the gallery (phase 5);
+sending an FSK ID on transmit (`make_fskid` exists).
+
 ## Phases
 
 0. Bench harness: a corpus variant with a callsign overlay, OCR metrics,
@@ -569,5 +671,7 @@ exchanges.
    are still to use.
 4. TextNet: detector, recognizer, grammar beam search. Done; the critic
    was tried and is not used (see "Phase 4 results").
+4.5. Station IDs: FSK and CW ID decoding, trust, the RX log form, the
+   CLI, and TextNet's ID prior. Done.
 5. GUI/CLI: a setting toggle, the text overlay, recognized calls in the RX
    log.

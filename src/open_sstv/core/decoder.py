@@ -779,11 +779,17 @@ class ImageProgress:
 
 @dataclass(frozen=True, slots=True)
 class ImageComplete:
-    """Emitted when a full image has been decoded from the buffered audio."""
+    """Emitted when a full image has been decoded from the buffered audio.
+
+    ``end_sample`` is where the picture ends in the retained recording
+    (``Decoder.last_complete_buffer``): the VIS end plus the mode's
+    duration. A station ID follows it. ``-1`` when unknown.
+    """
 
     image: Image.Image
     mode: Mode
     vis_code: int
+    end_sample: int = -1
 
 
 @dataclass(frozen=True, slots=True)
@@ -1379,7 +1385,8 @@ class Decoder:
                 None if self._retained_buffer_trimmed else self._joined()
             )
             events.append(
-                ImageComplete(image=img, mode=self._mode, vis_code=self._vis_code)
+                ImageComplete(image=img, mode=self._mode, vis_code=self._vis_code,
+                              end_sample=self._image_end_sample())
             )
             events.extend(self._reset_and_refeed_tail())
 
@@ -1423,7 +1430,8 @@ class Decoder:
             # single-pass re-decode via ``last_complete_buffer()``.
             self._last_complete_buffer = self._joined()
             events: list[DecoderEvent] = [
-                ImageComplete(image=image, mode=mode, vis_code=vis_code)
+                ImageComplete(image=image, mode=mode, vis_code=vis_code,
+                              end_sample=self._image_end_sample())
             ]
             events.extend(self._reset_and_refeed_tail())
             return events
@@ -1436,6 +1444,12 @@ class Decoder:
                 lines_total=total,
             )
         ]
+
+    def _image_end_sample(self) -> int:
+        """The current image's nominal end in the buffer, or -1 (see ``ImageComplete``)."""
+        if self._spec is None or self._retained_buffer_trimmed:
+            return -1
+        return int(self._vis_end + self._spec.total_duration_s * self._fs)
 
     def _reset_and_refeed_tail(self) -> list[DecoderEvent]:
         """Reset after ``ImageComplete`` without losing the audio after it.

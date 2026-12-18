@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -26,6 +26,7 @@ from open_sstv.core.demod import baseband_frequency, demod_bandwidth_for_snr
 from open_sstv.core.dsp_utils import sstv_bandpass as _bandpass
 from open_sstv.core.modes import MODE_TABLE, Mode, ModeSpec, mode_from_vis
 from open_sstv.core.restore import restore_image
+from open_sstv.core.station_id import StationId, find_station_ids
 from open_sstv.core.sync import line0_sync_hint
 from open_sstv.core.sync_detect import MIN_LINES, detect_line_sync
 from open_sstv.core.sync_tracker import score_valid_len, sync_score, track_line_starts
@@ -95,6 +96,9 @@ class DeepImage:
     ``offset_hz`` is the tuning offset in Hz. ``snr_db`` is the SNR in a
     2500 Hz bandwidth, in dB (NaN if unavailable). ``sync_z`` is the
     significance of sync over the decoded interval.
+
+    ``end_s`` is where the last decoded line ends, and ``station_ids`` the
+    FSK and CW IDs read after the image (``core.station_id``).
     """
 
     image: Image.Image
@@ -107,6 +111,8 @@ class DeepImage:
     offset_hz: float
     snr_db: float
     sync_z: float
+    end_s: float = float("nan")
+    station_ids: tuple[StationId, ...] = ()
 
     @property
     def complete(self) -> bool:
@@ -130,6 +136,7 @@ def deep_search(
     cancel: threading.Event | None = None,
     denoise: bool = True,
     steer: bool = False,
+    station_ids: bool = True,
 ) -> list[DeepImage]:
     """Decode up to 16 images and return them in order of first sync.
 
@@ -138,8 +145,11 @@ def deep_search(
     step and keep any results. With ``denoise`` (the default), each image
     is decoded with ``restore.restore_image``; without it, with the live
     decoder's pixel path. ``steer`` lets LineNet move line starts before
-    denoising (``restore_image``). Return an empty list for empty or
-    multidimensional input, rates below 1000 Hz, or no detections.
+    denoising (``restore_image``). With ``station_ids`` (the default),
+    the FSK and CW IDs after each image are read into
+    ``DeepImage.station_ids``, and their audio is not searched for
+    images. Return an empty list for empty or multidimensional input,
+    rates below 1000 Hz, or no detections.
     """
     arr = np.asarray(samples, dtype=np.float64)
     if arr.ndim != 1 or arr.size == 0 or fs < 1000:
@@ -174,6 +184,15 @@ def deep_search(
             found.append(got[0])
             covered.append(got[1])
 
+    # Read the IDs after each image before searching the rest for images:
+    # an ID's tones can pass for a few lines of sync.
+    starts = [h.end - int(_VIS_S * fs) for h in headers]
+    for i, (_, hi) in enumerate(list(covered)):
+        stop = min([s for s in starts + [c[0] for c in covered] if s > hi], default=arr.size)
+        found[i], span = _with_ids(found[i], arr, fs, hi, stop, station_ids)
+        if span is not None:
+            covered.append(span)
+
     gaps = _gaps(covered, arr.size)
     min_gap = int(_MIN_GAP_S * fs)
     while gaps and len(found) < _MAX_IMAGES and not cancelled():
@@ -183,10 +202,24 @@ def deep_search(
         got = _from_sync(arr, filtered, fs, lo, hi, cancelled, denoise, steer)
         if got is None:
             continue
-        found.append(got[0])
         ilo, ihi = got[1]
+        img, span = _with_ids(got[0], arr, fs, ihi, hi, station_ids)
+        found.append(img)
+        if span is not None:
+            ihi = max(ihi, span[1])
         gaps[:0] = [(lo, max(lo, ilo)), (min(hi, ihi), hi)]
     return _ordered(found)
+
+
+def _with_ids(
+    img: DeepImage, arr: NDArray, fs: int, end: int, stop: int, read: bool
+) -> tuple[DeepImage, tuple[int, int] | None]:
+    """``img`` with ``end_s`` and the IDs between sample ``end`` and ``stop``, and their span."""
+    ids = tuple(find_station_ids(arr, fs, after_s=end / fs, until_s=stop / fs)) if read else ()
+    img = replace(img, end_s=end / fs, station_ids=ids)
+    if not ids:
+        return img, None
+    return img, (int(ids[0].start_s * fs), int(ids[-1].end_s * fs) + 1)
 
 
 def _ordered(found: list[DeepImage]) -> list[DeepImage]:

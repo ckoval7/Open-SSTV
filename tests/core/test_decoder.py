@@ -294,6 +294,26 @@ def test_decoder_feed_chunked_buffer_yields_image_complete() -> None:
     assert completed[0].image.size == (320, 240)
 
 
+def test_image_complete_says_where_the_picture_ends() -> None:
+    """``end_sample`` points at the end of the picture in the retained recording,
+    where a station ID would follow."""
+    fs = 48_000
+    pic = _to_float(encode(_make_gradient(320, 240), Mode.ROBOT_36, sample_rate=fs))
+    samples = np.concatenate((np.zeros(fs), pic, np.zeros(2 * fs)))
+    decoder = Decoder(fs)
+    for start in range(0, samples.size, 4096):
+        for e in decoder.feed(samples[start : start + 4096]):
+            if isinstance(e, ImageComplete):
+                raw = decoder.last_complete_buffer()
+                assert raw is not None
+                # The retained recording here starts with the stream.
+                assert e.end_sample == pytest.approx(fs + pic.size, abs=0.01 * fs)
+                # Completion can come a fraction of a line before the end.
+                assert e.end_sample <= raw.size + 0.2 * fs
+                return
+    pytest.fail("no ImageComplete")
+
+
 def test_decoder_does_not_emit_duplicate_images() -> None:
     """Re-feeding the same audio after a successful decode should not
     re-emit the image. The plan's pull model is one-image-then-reset."""

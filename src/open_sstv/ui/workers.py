@@ -106,6 +106,7 @@ from open_sstv.core.decoder import (
 )
 from open_sstv.core.encoder import DEFAULT_SAMPLE_RATE, encode
 from open_sstv.core.modes import MODE_TABLE, Mode
+from open_sstv.core.station_id import LISTEN_S, find_station_ids, scan_fsk_ids
 from open_sstv.radio.base import ManualRig, Rig
 from open_sstv.radio.exceptions import RigCommandError
 from open_sstv.radio.tci import subscribe_rx_audio
@@ -1861,6 +1862,11 @@ class RxWorker(QObject):
     #: produced the image so it can be saved as a WAV for re-decode.
     #: ``None`` is never emitted — the signal fires only when a buffer exists.
     rx_audio_ready = Signal(object, object, int, int)  # (audio_f64, Mode, vis_code, sample_rate)
+    #: Emitted after ``image_complete`` with the station IDs (FSK, CW) sent
+    #: after that image, a non-empty ``list[core.station_id.StationId]``.
+    #: After a complete image the worker listens up to ``LISTEN_S`` for
+    #: them; after a cut-short one it scans the kept recording for FSK IDs.
+    station_ids = Signal(object)
     status_update = Signal(str)  # periodic progress text
     error = Signal(str)
     #: Centralized exception channel — same contract as TxWorker's
@@ -1952,6 +1958,12 @@ class RxWorker(QObject):
         # status updates for a short cooldown so the user can read
         # the timeout message before it gets overwritten.
         self._watchdog_trip_time: float = 0.0
+        # Listening for a station ID after a complete image: the audio from
+        # just before the image's end, ``_id_after`` samples in, collected
+        # until ``LISTEN_S`` past it or the next image starts.
+        self._id_audio: list[NDArray[np.float64]] | None = None
+        self._id_samples: int = 0
+        self._id_after: int = 0
 
     def set_input_gain(self, gain: float) -> None:
         """Set the software input gain (1.0 = unity). Thread-safe."""
@@ -2032,6 +2044,8 @@ class RxWorker(QObject):
         Called via queued connection from the GUI thread so the flag flip
         always lands on this worker's event loop.
         """
+        if active and self._id_audio is not None:
+            self._finish_id_listen()  # no more audio until TX ends
         self._tx_active = active
         if not active:
             # Clear any audio that bled in from the TX period and start fresh.
@@ -2221,6 +2235,7 @@ class RxWorker(QObject):
         self._total_samples = 0
         self._decoding = False
         self._decoder.reset()
+        self._id_audio = None
         # v0.1.36: clear watchdog state so a previous (possibly
         # stalled) decoding session doesn't leak into the next one.
         self._reset_watchdog_state()
@@ -2280,6 +2295,9 @@ class RxWorker(QObject):
             joined = np.concatenate(self._scratch)
         self._scratch.clear()
         self._scratch_samples = 0
+        if self._id_audio is not None:
+            self._id_audio.append(joined)
+            self._id_samples += joined.size
 
         try:
             events = self._decoder.feed(joined)
@@ -2327,6 +2345,11 @@ class RxWorker(QObject):
                 decoded = True
         if decoded:
             self._total_samples = 0
+        if (
+            self._id_audio is not None
+            and self._id_samples >= self._id_after + int(LISTEN_S * self._sample_rate)
+        ):
+            self._finish_id_listen()
 
         # v0.1.36: check the per-transmission watchdog *after* event
         # dispatch so ``_last_progress_time`` reflects any progress
@@ -2454,7 +2477,57 @@ class RxWorker(QObject):
         self.image_complete.emit(
             self._last_progress_image, self._decoding_mode, self._decoding_vis
         )
+        if isinstance(raw, np.ndarray) and raw.size > 0:
+            # The image was cut short, so its end is unknown; an FSK ID is
+            # safe to look for anywhere in the end of the recording.
+            tail = raw[-int((LISTEN_S + 10.0) * self._sample_rate) :]
+            try:
+                ids = scan_fsk_ids(tail, self._sample_rate)
+            except Exception:  # noqa: BLE001 — an ID is a bonus, never an error
+                _log.debug("station ID scan failed", exc_info=True)
+                ids = []
+            if ids:
+                self.station_ids.emit(ids)
         return True
+
+    def _start_id_listen(self, raw: object, end_sample: int) -> None:
+        """Start collecting the audio after a complete image for its station ID.
+
+        ``raw`` is the image's recording and ``end_sample`` the image's end
+        in it (``ImageComplete.end_sample``), which can lie a little past
+        the recording's end. The last 3 s before the end are kept (copied,
+        so the recording itself can be freed) with whatever came after it.
+        """
+        if self._id_audio is not None:
+            self._finish_id_listen()
+        lead = int(3.0 * self._sample_rate)
+        if isinstance(raw, np.ndarray) and end_sample >= 0:
+            start = max(0, min(raw.size, end_sample) - lead)
+            self._id_audio = [raw[start:].copy()]
+            self._id_after = end_sample - start
+        else:
+            self._id_audio = []
+            self._id_after = 0
+        self._id_samples = sum(a.size for a in self._id_audio)
+
+    def _finish_id_listen(self, *, cut_s: float = 0.0) -> None:
+        """Read the station IDs in the collected audio and emit ``station_ids``.
+
+        ``cut_s`` leaves out the end of the audio (a new image's header).
+        """
+        audio, self._id_audio = self._id_audio, None
+        if not audio:
+            return
+        x = np.concatenate(audio)
+        fs = self._sample_rate
+        after = self._id_after / fs
+        try:
+            ids = find_station_ids(x, fs, after_s=after, until_s=max(after, x.size / fs - cut_s))
+        except Exception:  # noqa: BLE001 — an ID is a bonus, never an error
+            _log.debug("station ID read failed", exc_info=True)
+            return
+        if ids:
+            self.station_ids.emit(ids)
 
     def _reset_watchdog_state(self) -> None:
         """Clear the per-transmission watchdog tracking fields.
@@ -2518,6 +2591,9 @@ class RxWorker(QObject):
             self._check_rx_watchdog()
 
     def _dispatch(self, event: object) -> None:
+        if isinstance(event, ImageStarted) and self._id_audio is not None:
+            # A new image: the previous one's ID, if any, is before its header.
+            self._finish_id_listen(cut_s=1.5)
         if isinstance(event, ImageStarted):
             # v0.1.36: start the per-transmission watchdog timer.
             # ``_last_progress_time`` is also seeded so the no-progress
@@ -2604,6 +2680,7 @@ class RxWorker(QObject):
                         # silently wondering why the toggle "did nothing".
                         self.error_occurred.emit("dispatch.slant_correction", exc)
             self.image_complete.emit(final_image, event.mode, event.vis_code)
+            self._start_id_listen(raw, event.end_sample)
             # v0.1.36: clean completion — clear watchdog state so the
             # next VIS starts with a fresh deadline.
             self._reset_watchdog_state()
