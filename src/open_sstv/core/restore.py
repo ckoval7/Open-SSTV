@@ -291,6 +291,47 @@ def _rows2(c: NDArray, rows: int) -> NDArray:
     return np.repeat(c, 2, axis=0)[:rows]
 
 
+def demodulate(
+    audio: NDArray, fs: int, spec: ModeSpec, starts: list[int], offset_hz: float, snr_db: float
+) -> tuple[float, NDArray[np.float64]]:
+    """Return the image's SNR and its frequency track for ``restore_image``.
+
+    The SNR is measured over the image's own sync pulses, falling back to
+    ``snr_db`` and then 0 dB; the demodulator bandwidth follows it.
+    """
+    measured = image_snr(audio, fs, spec, starts, offset_hz)
+    snr = measured if np.isfinite(measured) else snr_db
+    if not np.isfinite(snr):
+        snr = 0.0
+    inst = baseband_frequency(
+        audio, fs, bandwidth_hz=restore_bandwidth(snr, spec), offset_hz=offset_hz
+    )
+    return float(snr), inst
+
+
+def _steer_starts(
+    audio: NDArray,
+    fs: int,
+    spec: ModeSpec,
+    starts: NDArray,
+    family: str,
+    planes: list[NDArray],
+    inst: NDArray,
+    snr: float,
+) -> NDArray | None:
+    """Line starts moved by LineNet, or ``None`` when no model ships."""
+    from open_sstv.ml import linenet
+
+    if linenet.load_weights() is None:
+        return None
+    env = linenet.envelope(audio, fs)
+    feats = linenet.line_features(inst, env, fs, spec, starts, family, planes, snr)
+    out = linenet.steer(feats)
+    if out is None:
+        return None
+    return starts + out.dt_ms / 1000.0 * fs
+
+
 def restore_image(
     audio: NDArray,
     fs: int,
@@ -301,6 +342,7 @@ def restore_image(
     *,
     cancel: Cancel | None = None,
     row_check: bool = True,
+    steer: bool = False,
 ) -> NDArray[np.uint8] | None:
     """Decode and denoise the lines of one image.
 
@@ -313,22 +355,24 @@ def restore_image(
     the mode has no layout, there are fewer than two lines, or ``cancel``
     returns true. With ``row_check`` (the default), rows that disagree with
     both neighbours count as noisier, so the denoiser rebuilds them more
-    from the rows around them.
+    from the rows around them. With ``steer``, LineNet (``open_sstv.ml``)
+    moves each line's start to where its picture sits, which on multipath
+    channels is the stronger path rather than the first; without shipped
+    weights it does nothing.
     """
     cancelled: Cancel = cancel or (lambda: False)
     layout = _layout(spec)
     if layout is None or len(starts) < 2:
         return None
     family, scans = layout
-    measured = image_snr(audio, fs, spec, starts, offset_hz)
-    snr = measured if np.isfinite(measured) else snr_db
-    if not np.isfinite(snr):
-        snr = 0.0
-    inst = baseband_frequency(
-        audio, fs, bandwidth_hz=restore_bandwidth(snr, spec), offset_hz=offset_hz
-    )
+    snr, inst = demodulate(audio, fs, spec, starts, offset_hz, snr_db)
     s = np.asarray(starts, dtype=np.float64)
     planes = [_scan_planes(inst, fs, s, o, span, spec.width) for o, span in scans]
+    if steer:
+        shifted = _steer_starts(audio, fs, spec, s, family, planes, inst, snr)
+        if shifted is not None:
+            s = shifted
+            planes = [_scan_planes(inst, fs, s, o, span, spec.width) for o, span in scans]
     if family == "rgb":
         rgb = _denoise_rgb(np.stack(planes, axis=-1), cancelled, row_check)
     else:
@@ -360,4 +404,4 @@ def restore_image(
     return np.clip(np.round(rgb), 0, 255).astype(np.uint8)
 
 
-__all__ = ["image_snr", "restore_bandwidth", "restore_image"]
+__all__ = ["demodulate", "image_snr", "restore_bandwidth", "restore_image"]

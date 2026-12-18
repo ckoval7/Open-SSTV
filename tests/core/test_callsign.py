@@ -30,7 +30,8 @@ def test_slashed_zero_normalizes() -> None:
 
 @pytest.mark.parametrize(("text", "kind"), [
     ("CQ", "keyword"), ("K1FRA", "call"), ("FN42ab", "grid"), ("595", "report"),
-    ("5x9", "report"), ("12/17/2026", "date"), ("1616Z", "time"), ("MERRY", "word"), ("#?7", "junk"),
+    ("5x9", "report"), ("12/17/2026", "date"), ("1616Z", "time"), ("MERRY", "word"),
+    ("#?7", "junk"),
 ])
 def test_classify(text: str, kind: str) -> None:
     assert classify(text).kind == kind

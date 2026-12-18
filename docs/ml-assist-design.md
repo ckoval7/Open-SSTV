@@ -76,25 +76,42 @@ correlation instead of learning.
 
 ## Models
 
-### LineNet: decode steering (about 0.6M params)
+### LineNet: decode steering (two 723k-param models, 5.8 MB)
 
-- **Input:** audio features for line *n* (5 × T), plus the RGBL strip for
-  lines *n−k…n+k* (4 × (2k+1) × W), plus the two per-row values.
-- **Architecture:** 1-D conv encoder over the audio, 2-D conv encoder over
-  the strip, pooled across width, then concatenated into an MLP head.
-- **Outputs per line:**
-  - Δt, a sub-sample timing correction to the tracked line start;
-  - Δf, a frequency bias (slow drift and per-line AFC);
-  - a line quality score in [0, 1], used as the row weight and the reject
-    threshold;
-  - a denoise strength that scales `restore_image`'s per-row h.
-- **Labels:** free from synthetic data. True line starts and the true
-  frequency offset or drift come from the channel simulator. True pixels
-  give the per-line error after decoding, and an oracle search over
-  strength gives the best denoise strength.
-- **Where it runs:** batch first (`restore_image`, `deep_search`). It's
-  cheap enough to run per line in `incremental_decoder` later, where a
-  Robot 36 line takes 150 ms.
+As built in phase 3 (`src/open_sstv/ml/linenet.py`). It steers timing only;
+the quality head is trained but not yet used, and Δf and denoise strength
+are left for later. Two models with the same architecture ship as an
+ensemble: `linenet.npz`, trained on the line-dominant label, and
+`linenet_sync.npz`, trained on the sync-dominant label. Their offset
+distributions are averaged before the offset is chosen.
+
+- **Input per line:** the audio around the tracked sync (instantaneous
+  frequency and log envelope, in a window at the sync's leading edge and
+  one at its trailing edge, 4 × 256 at 12 kHz, from 6 ms before each edge);
+  the decoded row as R, G, B, L (4 × 128, unclipped); six scalars (colour
+  family, sync length, pixel length, SNR).
+- **Architecture:** a 1-D conv encoder over the audio (3 layers, flattened
+  to 128), a 1-D conv encoder over the row (2 layers, to 64), a mixing
+  layer, then four residual dilated convolutions *across lines* (dilations
+  1, 2, 4, 8: a 61-line receptive field), since the dominant path changes
+  slowly from line to line.
+- **Outputs per line:** 97 logits for Δt from −3 to +9 ms in 0.125 ms bins;
+  a quality estimate, log(1 + luma RMSE).
+- **Decoding Δt:** the most likely bin, refined over its ±2 neighbours.
+  Taking the mode rather than the mean keeps the choice on one path when two
+  are plausible. Corrections under 0.1 ms are dropped (`DEADBAND_MS`): the
+  labels are only good to about one 16 kHz sample, and on a clean signal
+  the tracker is already exact.
+- **Labels:** the start of the dominant path minus the tracked start.
+  `linenet.npz` learns the path that carries the most power across each
+  line's duration (`line_starts_dominant_line`); `linenet_sync.npz` the path
+  strongest at the sync pulse (`line_starts_dominant`). See the phase 3
+  results for why both.
+- **Where it runs:** `restore_image(..., steer=True)` and
+  `deep_search(..., steer=True)`, after the first demodulation and before
+  the scan planes are read for denoising. Forward pass: about 0.4 s per
+  model per 256-line image in NumPy, against several seconds for the
+  restore itself.
 
 ### TextNet: detect, read and critique (about 1.2M params)
 
@@ -263,15 +280,20 @@ src/open_sstv/core/callsign.py       grammar: calls, grids, reports, repairs
 src/open_sstv/ml/runtime.py          NumPy ops + .npz loader
 src/open_sstv/ml/linenet.py          feature extraction + LineNet forward
 src/open_sstv/ml/textnet.py          detector, recognizer, CTC beam
-src/open_sstv/ml/weights/*.npz       shipped weights (~8 MB)
+src/open_sstv/ml/weights/*.npz       shipped weights (LineNet: 2 × 2.9 MB)
 training/                            torch models, datagen, train loops,
-                                     export_npz.py, parity tests (not packaged)
+                                     export, parity checks (not packaged)
+training/linenet/                    make_data (features + labels), model,
+                                     train (exports linenet.npz)
+training/oracle_timing.py            restore PSNR with oracle and LineNet
+                                     timing on the validation shard
 training/bench.py                    scoring: hfchannel corpus, callsign-card
                                      corpus, on-air pairs
 ```
 
-Every forward pass gets a torch-vs-NumPy parity test (max abs diff < 1e-4)
-in CI. CI runs the NumPy side only.
+Every export checks torch against NumPy (LineNet: max abs difference
+8e-6). CI runs the NumPy side only (`tests/ml`): the ops against their
+definitions, and the steer hook with synthetic weights.
 
 ## Phase 0 status (17 Dec 2026)
 
@@ -367,6 +389,71 @@ recording timing labels: with the tracker sub-pixel and multipath the real
 error, an image-based timing oracle adds little, so real WAVs are used for
 end-to-end scoring and for fine-tuning against image quality.
 
+## Phase 2–3 results (18 Dec 2026)
+
+**Runtime (phase 2).** `src/open_sstv/ml/runtime.py`: float32 `.npz`
+weights with a JSON `__meta__` (format version checked on load) and the ops
+LineNet needs (`conv1d` via strided windows and `einsum`, `linear`, `relu`,
+`softmax`, `sigmoid`). No batch norm, so nothing to fold. Torch and NumPy
+agree to 6e-6 on export.
+
+**Data.** `training/linenet/make_data.py` decodes each generated sample the
+way the app does (VIS, line tracker, `restore.demodulate`, scan planes) and
+stores LineNet's features with the labels: 12,205 training transmissions
+(seeds 20,000,000 onwards, 24 % rejected for a missed VIS or no label),
+about 3 per second on the generation box. Validation is `val_shard2` (767
+usable). The tracker is within 0.25 ms of the dominant path on 72 % of
+lines; LineNet on 92 %.
+
+**What the steer is worth.** Restore PSNR on `val_shard2`
+(`training/oracle_timing.py --all`), against the tracker and the oracles:
+
+| channel | n | tracker | LineNet | dominant at sync | dominant over the line |
+|---|---|---|---|---|---|
+| single path | 309 | 20.45 | 20.46 | 20.45 | 20.45 |
+| flutter (≥ 5 Hz spread) | 67 | 17.41 | 17.39 | 17.17 | 17.59 |
+| second path dominates 5–30 % | 266 | 17.66 | **18.03** | 18.18 | 18.32 |
+| second path dominates >30 % | 159 | 16.58 | **17.21** | 17.42 | 17.45 |
+
+`training/bench.py`, `deep_steer` against phase 1's `deep_restore` on the
+same files:
+
+| track | n | ΔPSNR | worst | better / worse by > 0.1 dB |
+|---|---|---|---|---|
+| hfchannel corpus | 316 | **+0.74** | −0.60 | 222 / 18 |
+| callsign card | 316 | +0.47 (text boxes +0.66) | −0.74 | 187 / 14 |
+| on air | 12 | −0.00 | −0.42 | 3 / 2 |
+
+Per preset (corpus): `ccir_poor` +2.52, `20m_evening` +2.01,
+`ccir_moderate` +1.32, `summer_qrn` +0.97, `14230_busy` +0.76, `ccir_good`
++0.62, `ft8_neighbour` +0.56, `itu_high_disturbed` +0.44, `polar_flutter`
++0.39, `contest` +0.23, `nvis_40m` +0.21, `clean` and `awgn` ±0.00,
+`ccir_flutter` −0.20. Decode time is unchanged within noise (two forward
+passes add about 0.8 s to a 12 s deep search).
+
+**What was tried on the way:**
+
+| change | result | kept? |
+|---|---|---|
+| First model, 900 samples, 8 epochs | a third of the oracle's gain; RGBL row input made no difference | led to the full run |
+| Audio-only vs. row-only ablation (6k samples) | audio alone matches the full model; row alone learns nothing | row kept as an input (no cost, wanted by later heads) |
+| Gating by the model's confidence | every wrong correction it blocks costs about as many good ones | no |
+| Median-smoothing Δt across lines | worse on multipath; the model already uses its neighbours | no |
+| Deadband on small corrections | clean −0.36 → 0.00 and AWGN −0.34 → 0.00 at 0.1 ms; multipath unchanged | yes, 0.1 ms |
+| Label: dominant over the line instead of at the sync | oracle better everywhere, flutter 17.17 → 17.59; the model trained on it fixes flutter on validation but not on the corpus | yes, as one half of the ensemble |
+| Ensemble of the sync-label and line-label models | best or tied on every corpus preset; worst case −0.60 against −7.97 for the line model alone | yes |
+
+The labels come from the 16 kHz channel simulation, so they are only good
+to about one 16 kHz sample (0.06 ms); the deadband exists because a model
+trained on them reproduces that noise on a clean signal, where the
+tracker is already exact. Flutter on the corpus (`ccir_flutter`, 10 Hz
+spread) is the one preset that still loses. On air the steer is neutral:
+the 12 recordings have little multipath, so the real test is more
+recordings from a long-path or evening band.
+
+`steer` is off by default (`restore_image` and `deep_search`); phase 5
+adds the setting.
+
 ## Phases
 
 0. Bench harness: a corpus variant with a callsign overlay, OCR metrics,
@@ -376,9 +463,10 @@ end-to-end scoring and for fine-tuning against image quality.
    generator (content, text, encode, randomized channel, decode, labels) and
    measure its throughput. A training venv in the worktree (torch + cu12).
 1. Classical stages 1–5. Score them; they may be enough to ship alone.
-2. NumPy runtime, export, parity tests.
+2. NumPy runtime, export, parity tests. Done.
 3. LineNet: data generator, training, wired into `restore_image` and
-   `deep_search`.
+   `deep_search`. Done (timing head); Δf, quality and denoise strength
+   are still to use.
 4. TextNet: detector, recognizer, grammar beam search, critic in
    `deep_search`.
 5. GUI/CLI: a setting toggle, the text overlay, recognized calls in the RX

@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""NumPy inference for the small decode-assist models.
+
+The models are trained in PyTorch (``training/``) and shipped as ``.npz``
+weight files, so the app needs nothing beyond NumPy to run them. Each file
+holds the float32 tensors by name plus a ``__meta__`` JSON string with the
+model name, format version and hyperparameters. Batch norm is folded into
+the preceding layer at export, so every op here is a plain convolution,
+matrix product or elementwise function.
+
+Layouts follow PyTorch: ``conv1d`` takes ``(N, C, T)`` and weights
+``(out, in, k)``; ``linear`` takes ``(..., in)`` and weights ``(out, in)``.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
+FORMAT_VERSION = 1
+WEIGHTS_DIR = Path(__file__).with_name("weights")
+
+
+@dataclass(frozen=True)
+class Weights:
+    """Named float32 tensors and the metadata saved with them."""
+
+    tensors: dict[str, NDArray[np.float32]]
+    meta: dict
+
+    def __getitem__(self, name: str) -> NDArray[np.float32]:
+        return self.tensors[name]
+
+
+def load(path: str | Path) -> Weights:
+    """Read a weight file written by ``save``.
+
+    Raise ``ValueError`` when the file's format version is not this
+    runtime's, so a stale file is never run with the wrong layout.
+    """
+    with np.load(Path(path), allow_pickle=False) as z:
+        meta = json.loads(str(z["__meta__"]))
+        tensors = {
+            k: np.ascontiguousarray(z[k], dtype=np.float32) for k in z.files if k != "__meta__"
+        }
+    if meta.get("format") != FORMAT_VERSION:
+        raise ValueError(
+            f"{path}: weight format {meta.get('format')}, runtime expects {FORMAT_VERSION}"
+        )
+    return Weights(tensors, meta)
+
+
+def save(path: str | Path, tensors: dict[str, NDArray], meta: dict) -> None:
+    """Write ``tensors`` as float32 with ``meta`` (the format version is added)."""
+    meta = {**meta, "format": FORMAT_VERSION}
+    arrays = {k: np.asarray(v, dtype=np.float32) for k, v in tensors.items()}
+    np.savez(Path(path), __meta__=np.array(json.dumps(meta)), **arrays)
+
+
+def conv1d(
+    x: NDArray,
+    w: NDArray,
+    b: NDArray | None = None,
+    *,
+    stride: int = 1,
+    padding: int = 0,
+    dilation: int = 1,
+) -> NDArray[np.float32]:
+    """1-D convolution (cross-correlation, as in PyTorch) of ``(N, C, T)``."""
+    if padding:
+        x = np.pad(x, ((0, 0), (0, 0), (padding, padding)))
+    k = w.shape[-1]
+    span = dilation * (k - 1) + 1
+    cols = sliding_window_view(x, span, axis=-1)[:, :, ::stride, ::dilation]  # N C T' K
+    y = np.einsum("nctk,ock->not", cols, w, optimize=True)
+    if b is not None:
+        y += b[None, :, None]
+    return y.astype(np.float32, copy=False)
+
+
+def linear(x: NDArray, w: NDArray, b: NDArray | None = None) -> NDArray[np.float32]:
+    """``x @ w.T + b`` over the last axis."""
+    y = x @ w.T
+    if b is not None:
+        y = y + b
+    return y.astype(np.float32, copy=False)
+
+
+def relu(x: NDArray) -> NDArray:
+    return np.maximum(x, 0.0)
+
+
+def sigmoid(x: NDArray) -> NDArray:
+    return 0.5 * (1.0 + np.tanh(0.5 * x))
+
+
+def softmax(x: NDArray, axis: int = -1) -> NDArray:
+    e = np.exp(x - x.max(axis=axis, keepdims=True))
+    return e / e.sum(axis=axis, keepdims=True)
+
+
+__all__ = [
+    "FORMAT_VERSION", "WEIGHTS_DIR", "Weights", "conv1d", "linear", "load", "relu", "save",
+    "sigmoid", "softmax",
+]

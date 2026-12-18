@@ -7,7 +7,7 @@ the decoded pixels, timing, and signal measurements.
 
 Public API
 ----------
-deep_search(samples, fs, *, cancel=None, denoise=True) -> list[DeepImage]
+deep_search(samples, fs, *, cancel=None, denoise=True, steer=False) -> list[DeepImage]
 DeepImage
 """
 from __future__ import annotations
@@ -129,6 +129,7 @@ def deep_search(
     *,
     cancel: threading.Event | None = None,
     denoise: bool = True,
+    steer: bool = False,
 ) -> list[DeepImage]:
     """Decode up to 16 images and return them in order of first sync.
 
@@ -136,8 +137,9 @@ def deep_search(
     Set the optional ``cancel`` event to stop after the current search
     step and keep any results. With ``denoise`` (the default), each image
     is decoded with ``restore.restore_image``; without it, with the live
-    decoder's pixel path. Return an empty list for empty or multidimensional
-    input, rates below 1000 Hz, or no detections.
+    decoder's pixel path. ``steer`` lets LineNet move line starts before
+    denoising (``restore_image``). Return an empty list for empty or
+    multidimensional input, rates below 1000 Hz, or no detections.
     """
     arr = np.asarray(samples, dtype=np.float64)
     if arr.ndim != 1 or arr.size == 0 or fs < 1000:
@@ -167,7 +169,7 @@ def deep_search(
         later = [h for h in headers[i + 1 :] if MODE_TABLE[h.mode] in timing]
         if later:
             limit = max(vis.end, later[0].end - int(_VIS_S * fs))
-        got = _from_vis(arr, fs, vis, limit, denoise, cancelled)
+        got = _from_vis(arr, fs, vis, limit, denoise, cancelled, steer)
         if got is not None:
             found.append(got[0])
             covered.append(got[1])
@@ -178,7 +180,7 @@ def deep_search(
         lo, hi = gaps.pop(0)
         if hi - lo < min_gap:
             continue
-        got = _from_sync(arr, filtered, fs, lo, hi, cancelled, denoise)
+        got = _from_sync(arr, filtered, fs, lo, hi, cancelled, denoise, steer)
         if got is None:
             continue
         found.append(got[0])
@@ -315,6 +317,7 @@ def _render(
     snr_db: float,
     denoise: bool,
     cancelled: Callable[[], bool],
+    steer: bool = False,
 ) -> Image.Image | None:
     """Return a full frame with black rows outside the decoded interval.
 
@@ -322,13 +325,14 @@ def _render(
     indices for successive lines of ``spec`` from zero-based ``first_row``.
     ``offset_hz`` is the tuning offset in Hz and ``snr_db`` the SNR in a
     2500 Hz bandwidth in dB. ``denoise`` selects ``restore_image`` over
-    the live decoder's pixel path. Return ``None`` if decoding fails, is
-    cancelled, or the mode has no pixel decoder.
+    the live decoder's pixel path; ``steer`` is passed to it. Return
+    ``None`` if decoding fails, is cancelled, or the mode has no pixel
+    decoder.
     """
     rows = spec.display_height // spec.height
     if denoise:
         pixels = restore_image(
-            audio, fs, spec, starts, offset_hz, snr_db, cancel=cancelled
+            audio, fs, spec, starts, offset_hz, snr_db, cancel=cancelled, steer=steer
         )
         if pixels is None:
             return None
@@ -409,11 +413,12 @@ def _from_vis(
     limit: int,
     denoise: bool,
     cancelled: Callable[[], bool],
+    steer: bool = False,
 ) -> tuple[DeepImage, tuple[int, int]] | None:
     """Decode the image after header ``vis`` in mono samples ``arr`` at ``fs`` Hz.
 
-    ``limit`` is the exclusive sample limit for line starts. ``denoise``
-    and ``cancelled`` are passed to ``_render``. Return the
+    ``limit`` is the exclusive sample limit for line starts. ``denoise``,
+    ``cancelled`` and ``steer`` are passed to ``_render``. Return the
     image and its half-open sample range, or ``None`` for insufficient
     sync or a failed decode.
     """
@@ -425,7 +430,7 @@ def _from_vis(
         return None
     starts = starts[: ext[1]]
     image = _render(
-        audio, fs, spec, starts, 0, vis.offset_hz, vis.snr_db, denoise, cancelled
+        audio, fs, spec, starts, 0, vis.offset_hz, vis.snr_db, denoise, cancelled, steer
     )
     if image is None:
         return None
@@ -456,11 +461,12 @@ def _from_sync(
     hi: int,
     cancelled: Callable[[], bool],
     denoise: bool,
+    steer: bool = False,
 ) -> tuple[DeepImage, tuple[int, int]] | None:
     """Decode one image by line sync in the sample interval ``[lo, hi)``.
 
     Pass mono samples ``arr`` and their bandpassed copy ``filtered`` at
-    ``fs`` Hz. ``denoise`` is passed to ``_render``. Return the image and
+    ``fs`` Hz. ``denoise`` and ``steer`` are passed to ``_render``. Return the image and
     its half-open sample range, or ``None`` if ``cancelled()`` stops the
     search or no image decodes.
     """
@@ -520,7 +526,8 @@ def _from_sync(
     if not starts:
         return None
     image = _render(
-        audio, fs, spec, starts, first_row, lock.offset_hz, lock.snr_db, denoise, cancelled
+        audio, fs, spec, starts, first_row, lock.offset_hz, lock.snr_db, denoise, cancelled,
+        steer,
     )
     if image is None:
         return None

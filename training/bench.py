@@ -50,10 +50,23 @@ def _live(x, fs):
     return None if d is None else d.image
 
 
-def _deep(x, fs, denoise):
+def _steer_cfg(files: tuple[str, ...], ms: float) -> None:
+    from open_sstv.ml import linenet
+
+    linenet.WEIGHTS_FILES = files
+    linenet.DEADBAND_MS = ms
+
+
+def _deadband(ms: float) -> None:
+    from open_sstv.ml import linenet
+
+    linenet.DEADBAND_MS = ms
+
+
+def _deep(x, fs, denoise, steer=False):
     from open_sstv.core.deep_search import deep_search
 
-    imgs = deep_search(x, fs, denoise=denoise)
+    imgs = deep_search(x, fs, denoise=denoise, steer=steer)
     if not imgs:
         return None
     best = max(imgs, key=lambda d: (d.complete, d.lines))
@@ -64,6 +77,13 @@ VARIANTS = {
     "live": _live,
     "deep": lambda x, fs: _deep(x, fs, False),
     "deep_restore": lambda x, fs: _deep(x, fs, True),
+    "deep_steer": lambda x, fs: _deep(x, fs, True, steer=True),
+    **{f"deep_steer_db{t:g}": (lambda t: lambda x, fs: _deadband(t) or _deep(x, fs, True, steer=True))(t)
+       for t in (0, 0.06, 0.1, 0.15, 0.2)},
+    **{f"deep_steer_{name}_db{t:g}": (lambda f, t: lambda x, fs: _steer_cfg(f, t) or _deep(x, fs, True, steer=True))(f, t)
+       for name, f in (("line", ("linenet.npz",)), ("sync", ("linenet_sync.npz",)),
+                       ("ens", ("linenet.npz", "linenet_sync.npz")))
+       for t in (0.1, 0.15)},
 }
 
 
@@ -251,12 +271,16 @@ def table(docs: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def compare(a: dict, b: dict) -> str:
-    """Per-track, per-variant change from run ``a`` to run ``b`` on shared items."""
+def compare(a: dict, b: dict, rename: dict[str, str] | None = None) -> str:
+    """Per-track, per-variant change from run ``a`` to run ``b`` on shared items.
+
+    ``rename`` maps a variant of ``b`` to the one of ``a`` it is paired with.
+    """
+    rename = rename or {}
     ka = {(r["track"], r["id"], r["variant"]): r for r in a["results"]}
     agg: dict = defaultdict(list)
     for r in b["results"]:
-        k = (r["track"], r["id"], r["variant"])
+        k = (r["track"], r["id"], rename.get(r["variant"], r["variant"]))
         if k not in ka:
             continue
         ra = ka[k]
@@ -283,6 +307,7 @@ def main() -> None:
     p = sub.add_parser("run")
     p.add_argument("--variants", default="live,deep,deep_restore")
     p.add_argument("--tracks", default="corpus,text,onair")
+    p.add_argument("--presets", default="", help="only these presets (comma list); onair counts as one")
     p.add_argument("--jobs", type=int, default=16)
     p.add_argument("--label", default=None)
     p = sub.add_parser("table")
@@ -290,13 +315,15 @@ def main() -> None:
     p = sub.add_parser("compare")
     p.add_argument("a")
     p.add_argument("b")
+    p.add_argument("--rename", default="", help="b_variant=a_variant,... to pair different names")
     a = ap.parse_args()
 
     if a.cmd == "make-text-corpus":
         make_text_corpus(a.jobs)
         return
     if a.cmd == "compare":
-        print(compare(json.loads(Path(a.a).read_text()), json.loads(Path(a.b).read_text())))
+        rename = dict(kv.split("=") for kv in a.rename.split(",") if kv)
+        print(compare(json.loads(Path(a.a).read_text()), json.loads(Path(a.b).read_text()), rename))
         return
     if a.cmd == "table":
         print(table([json.loads(Path(f).read_text()) for f in a.files]))
@@ -310,6 +337,8 @@ def main() -> None:
         jobs += _corpus_jobs(TEXT_CORPUS, "text")
     if "onair" in tracks:
         jobs += _onair_jobs()
+    if a.presets:
+        jobs = [j for j in jobs if j["preset"] in a.presets.split(",")]
     work = [(j, v) for j in jobs for v in a.variants.split(",")]
     # Longest first keeps the pool busy at the end.
     work.sort(key=lambda jv: -os.path.getsize(jv[0]["wav"]))

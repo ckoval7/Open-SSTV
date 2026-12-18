@@ -178,22 +178,21 @@ def true_line_starts(x: np.ndarray, mode: str) -> np.ndarray | None:
     return np.asarray(_line_grid(spec, f, GEN_FS, vis.end, vis.offset_hz, refine=True), np.float64)
 
 
-def tap_delays(cfg: ChannelConfig, n: int, ch_seed: int, at: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Power-weighted and dominant multipath delay (GEN_FS samples) at ``at``.
+def tap_power(taps, n: int, ch_seed: int, at: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each tap's power at sample indices ``at`` (GEN_FS), and its delay in samples.
 
     Rebuilds each tap's fading exactly as ``hfchannel.channel._multipath``
-    draws it (the first of the channel seed's spawned streams), so a label
-    can follow whichever path dominates while the picture fades between
-    them.
+    draws it (the first of the channel seed's spawned streams). ``at`` may
+    have any shape; the power has shape ``(taps, *at.shape)``.
     """
     from hfchannel.channel import doppler_process
 
     rng = np.random.default_rng(np.random.SeedSequence(ch_seed).spawn(8)[0])
-    gains = np.array([10 ** (t.gain_db / 20) for t in cfg.taps])
+    gains = np.array([10 ** (t.gain_db / 20) for t in taps])
     gains = gains / np.sqrt(np.sum(gains**2))
     idx = np.clip(np.nan_to_num(at, nan=0).astype(np.int64), 0, n - 1)
     pw, dl = [], []
-    for g, tp in zip(gains, cfg.taps, strict=True):
+    for g, tp in zip(gains, taps, strict=True):
         if tp.spread_hz > 0:
             h = doppler_process(n, GEN_FS, tp.spread_hz, rng)
             if tp.k_db is not None:
@@ -202,13 +201,31 @@ def tap_delays(cfg: ChannelConfig, n: int, ch_seed: int, at: np.ndarray) -> tupl
                 h = np.sqrt(k / (k + 1)) * spec + np.sqrt(1 / (k + 1)) * h
             p = np.abs(g * h[idx]) ** 2
         else:
-            p = np.full(idx.size, g * g)
+            p = np.full(idx.shape, g * g)
         pw.append(p)
         dl.append(round(tp.delay_ms / 1000 * GEN_FS))
-    pw = np.asarray(pw)
-    d = np.asarray(dl, np.float64)
+    return np.asarray(pw), np.asarray(dl, np.float64)
+
+
+def tap_delays(cfg: ChannelConfig, n: int, ch_seed: int, at: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Power-weighted and dominant multipath delay (GEN_FS samples) at ``at``."""
+    pw, d = tap_power(cfg.taps, n, ch_seed, at)
     centroid = (pw * d[:, None]).sum(0) / (pw.sum(0) + 1e-12)
     return centroid, d[np.argmax(pw, axis=0)]
+
+
+def line_dominant_delay(taps, n: int, ch_seed: int, starts: np.ndarray, span: float, k: int = 32) -> np.ndarray:
+    """Delay (GEN_FS samples) of the path with the most power over each line.
+
+    Under fast (flutter) fading the strongest path changes within a line,
+    so the path that is strongest at the sync pulse need not carry the
+    line's pixels. Summing power over ``k`` points across ``span`` samples
+    picks the path that carries most of them; for slow fading it equals
+    the dominant path at the sync.
+    """
+    at = starts[:, None] + np.linspace(0.0, span, k)[None, :]
+    pw, d = tap_power(taps, n, ch_seed, at)
+    return d[np.argmax(pw.sum(-1), axis=0)]
 
 
 def make_sample(seed: int, *, with_text: bool = True) -> dict:
@@ -240,9 +257,12 @@ def make_sample(seed: int, *, with_text: bool = True) -> dict:
     if starts is not None:
         starts = _map_through(starts, edits) + lead - cut + rx_delay_samples(cfg, GEN_FS, freq_hz=1200.0)
         c, dom = tap_delays(cfg, tx.size, ch_seed, starts)
-        starts, centroid, dominant = starts * UP, (starts + c) * UP, (starts + dom) * UP
+        span = MODE_TABLE[Mode(mode)].line_time_ms / 1000 * GEN_FS
+        dom_line = line_dominant_delay(cfg.taps, tx.size, ch_seed, starts, span)
+        starts, centroid, dominant, dominant_line = (
+            starts * UP, (starts + c) * UP, (starts + dom) * UP, (starts + dom_line) * UP)
     else:
-        centroid = dominant = None
+        centroid = dominant = dominant_line = None
     # The channel ends in the receiver's SSB filter, so nothing above GEN_FS/2
     # survives; deliver at the decoder's usual rate.
     rx = resample_poly(rx, UP, 1)
@@ -256,6 +276,7 @@ def make_sample(seed: int, *, with_text: bool = True) -> dict:
         "line_starts": starts,
         "line_starts_centroid": centroid,
         "line_starts_dominant": dominant,
+        "line_starts_dominant_line": dominant_line,
         "meta": {
             "seed": seed, "mode": mode, "encoder": encoder, "skew_ppm": skew * 1e6,
             "channel_seed": ch_seed, "glitches": meta_edits, "lead": lead * UP, "cut": cut * UP, "snr_db": cfg.snr_db,
