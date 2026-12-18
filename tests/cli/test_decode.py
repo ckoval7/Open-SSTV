@@ -297,9 +297,7 @@ def _text_wav(tmp_path: Path, mode_name: str = "robot_36") -> Path:
     return out
 
 
-# --deep runs Martin M2: on noiseless Robot 36 audio the denoiser smears
-# text rows (a known issue in ``core.restore``; on-air audio is not noiseless).
-@pytest.mark.parametrize(("deep", "mode_name"), [(False, "robot_36"), (True, "martin_m2")])
+@pytest.mark.parametrize(("deep", "mode_name"), [(False, "robot_36"), (True, "robot_36")])
 def test_cli_read_text_prints_confident_lines(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], deep: bool, mode_name: str
 ) -> None:

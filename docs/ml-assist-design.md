@@ -721,13 +721,17 @@ changed; without, outputs match NumPy to 8e-5 and every reading is the
 same). The card + meme score takes 15 s in one process instead of
 16 CPU processes.
 
-**Found on the way:** `restore_image` smears text on noiseless Robot 36
-audio (an encoder's WAV). `_row_sigma` divides each row's roughness by
-the median row's, which a flat background makes near zero, so text rows
-count as 200× noisier than the image and are rebuilt from their
-neighbours (PSNR 20.6 dB against 28.8 for the plain decoder). From 30 dB
-down, and in Martin, Scottie and PD, the denoiser wins by 3-13 dB.
-Not fixed here; see `future_work.md`.
+**Found and fixed on the way:** `restore_image` smeared text on
+noiseless Robot 36 audio (an encoder's WAV). The row check
+(`_vertical_ratio`) divided each row's disagreement with its neighbours
+by the median row's, which a flat background with no noise makes zero, so
+text rows counted as up to 233× noisier than the image and were rebuilt
+from their neighbours (PSNR 20.6 dB against 28.8 for the plain decoder).
+The median is now floored at what white noise of the image's own noise
+level gives (`_NOISE_ROW_LEVEL`): noiseless Robot 36 restores at 29.6 dB
+and reads its text. On the hfchannel corpus through `--deep` (312 files,
+13 presets, 3 SNRs) nothing changes: 99.0 % decoded before and after,
+mean PSNR within 0.01 dB in every cell.
 
 ## Phases
 

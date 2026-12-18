@@ -180,3 +180,30 @@ def test_row_check_flags_a_burst_but_not_an_edge() -> None:
     r = _vertical_ratio(x)
     assert r[30] > 5.0
     assert r[19] < 2.0 and r[20] < 2.0
+
+
+def test_noiseless_text_is_not_smeared() -> None:
+    """With no noise, a flat background leaves the median row with nothing to
+    disagree with; text rows must not then count as noisy and be rebuilt
+    from their neighbours (Robot 36 lost 8 dB this way)."""
+    from PIL import ImageDraw, ImageFont  # noqa: PLC0415
+
+    from open_sstv.core.restore import _vertical_ratio  # noqa: PLC0415
+
+    mode = Mode.ROBOT_36
+    spec = MODE_TABLE[mode]
+    img = Image.new("RGB", (spec.width, spec.display_height), (40, 60, 90))
+    ImageDraw.Draw(img).text((20, 100), "CQ DE K3ABC", font=ImageFont.load_default(size=32),
+                             fill=(255, 255, 255))
+    pic = np.asarray(img)
+    audio = encode(img, mode, sample_rate=FS).astype(np.float64) / 32768.0
+    first = int(round(VIS_S * FS)) + first_sync_offset_samples(spec, FS)
+    period = spec.line_time_ms / 1000.0 * FS
+    grid = [int(round(first + k * period)) for k in range(spec.height)]
+    restored = restore_image(audio, FS, spec, grid, 0.0, 30.0)
+    assert restored is not None
+    assert _psnr(restored, pic) >= _psnr(_live(audio, mode, grid, 30.0), pic) - 1.0
+
+    flat = np.full((40, 64, 1), 60.0)
+    flat[10:20, 8:56:4] = 250.0  # vertical strokes, no noise anywhere
+    assert _vertical_ratio(flat).max() < 50.0

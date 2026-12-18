@@ -87,6 +87,13 @@ _HALF_CHROMA_SEARCH = 7
 #: the median row level, so image detail does not mark clean rows noisy.
 _ROW_GATE = 1.5
 
+#: What ``_vertical_ratio`` measures on a row of white noise, per unit of
+#: noise level, by number of planes (measured on Gaussian noise). Its
+#: median row is floored here: on a flat picture with no noise, the median
+#: row disagrees with nothing, and dividing by it made every row of text
+#: look hundreds of times noisier than the image (noiseless Robot 36).
+_NOISE_ROW_LEVEL = {1: 0.21, 2: 0.90, 3: 1.73}
+
 #: Orthonormal luma / colour-difference basis for RGB modes. Noise that
 #: is independent in R, G and B stays independent and equal here.
 _OPPONENT = np.array([[1.0, 1.0, 1.0], [1.0, 0.0, -1.0], [1.0, -2.0, 1.0]])
@@ -192,7 +199,15 @@ def _vertical_ratio(x: NDArray) -> NDArray:
 
     r = np.minimum(side(-1), side(1))
     level = np.median(r.reshape(rows, -1), axis=1)
-    return level / (float(np.median(level)) + 1e-9)
+    floor = _NOISE_ROW_LEVEL.get(x.shape[-1], 1.73) * _noise_level(x)
+    return level / max(float(np.median(level)), floor, 1e-9)
+
+
+def _noise_level(x: NDArray) -> float:
+    """The image-wide noise level of planes ``x`` from vertical second
+    differences, since lines carry independent noise."""
+    d = x[2:] - 2.0 * x[1:-1] + x[:-2]
+    return float(np.median(np.abs(d))) * 1.4826 / np.sqrt(6.0) + 1e-3
 
 
 def _row_sigma(x: NDArray, vertical: bool = False) -> NDArray:
@@ -204,8 +219,7 @@ def _row_sigma(x: NDArray, vertical: bool = False) -> NDArray:
     """
     if x.shape[0] < 3:
         return np.full(x.shape[0], 1.0)
-    d = x[2:] - 2.0 * x[1:-1] + x[:-2]
-    level = float(np.median(np.abs(d))) * 1.4826 / np.sqrt(6.0) + 1e-3
+    level = _noise_level(x)
     rough = np.median(np.abs(np.diff(x, axis=1)).reshape(x.shape[0], -1), axis=1)
     ratio = rough / (float(np.median(rough)) + 1e-9)
     if vertical:
