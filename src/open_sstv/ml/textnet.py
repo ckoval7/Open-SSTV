@@ -1,0 +1,401 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""TextNet: find and read the text on a decoded SSTV picture.
+
+Two small convolutional models, trained in ``training/textnet`` and run
+here in NumPy:
+
+- the **detector** maps the picture (R, G, B, luma) to a text heatmap at a
+  quarter of its resolution; connected regions of the heatmap are the text
+  lines;
+- the **recognizer** reads one line, scaled to ``CROP_H`` rows, into a
+  sequence of character probabilities (CTC: one column per four pixels,
+  with a blank class between characters).
+
+Readings are decoded by a CTC beam search whose candidates are reranked by
+the callsign grammar (``open_sstv.core.callsign``), so ``K1FRA`` wins over
+``KIFRA`` when the picture leaves the two close. The models only read: they
+never change the picture.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from open_sstv.core import callsign
+from open_sstv.ml import runtime as rt
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
+# Index 0 is the CTC blank. Lower case is read as upper case; Ø is the
+# slashed zero some templates draw.
+CHARSET = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-.:Ø"
+N_CLASSES = len(CHARSET) + 1
+CROP_H = 32
+MAX_CROP_W = 1024
+REC_STRIDE = 4  # crop pixels per recognizer column
+DET_STRIDE = 4  # picture pixels per detector cell
+DET_THRESHOLD = 0.5
+MERGE_GAP = 0.8  # of the line height: word spaces are 0.3-0.6
+GRAMMAR_WEIGHT = 1.0
+# A reading at or above this confidence is shown as read; below it, as a
+# guess. On generated validation lines, 92 % of the callsigns read at 0.9
+# or above are right, and 80 % of the right ones clear it.
+CONFIDENT = 0.9
+REC_FILES = ("textnet_rec.npz", "textnet_rec2.npz")  # an ensemble; missing files are skipped
+DET_FILE = "textnet_det.npz"
+_LUMA = np.array([0.299, 0.587, 0.114], np.float32)
+
+
+@dataclass(frozen=True)
+class TextRead:
+    """One line of text found on a picture."""
+
+    text: str
+    box: tuple[int, int, int, int]  # x0, y0, x1, y1 (exclusive) in picture pixels
+    confidence: float  # mean per-character probability of the reading, 0–1
+    log_prob: float  # CTC log-likelihood of the reading
+    grammar: float  # callsign.score of the reading
+    weakest: float  # lowest probability among the characters on the best path, 0–1
+
+    @property
+    def confident(self) -> bool:
+        """True when the reading clears ``CONFIDENT``; show others as guesses or not at all."""
+        return self.confidence >= CONFIDENT
+
+
+def encode_label(text: str) -> list[int]:
+    """Class indices of ``text`` (upper-cased); characters outside the set are dropped."""
+    return [CHARSET.index(c) + 1 for c in " ".join(text.upper().split()) if c in CHARSET]
+
+
+def label_ok(text: str) -> bool:
+    """True when every character of ``text`` is in the set (apart from case)."""
+    return all(c in CHARSET for c in " ".join(text.upper().split()))
+
+
+def _planes(rgb: NDArray) -> NDArray[np.float32]:
+    """``(H, W, 3)`` uint8 to ``(4, H, W)`` float32: R, G, B, luma, each scaled to ±0.5."""
+    x = rgb[..., :3].astype(np.float32) / 255.0
+    lum = x @ _LUMA
+    return np.concatenate([x.transpose(2, 0, 1), lum[None]], 0) - 0.5
+
+
+def crop_line(rgb: NDArray, box: tuple[int, int, int, int]) -> NDArray[np.float32]:
+    """The recognizer's input for ``box``: ``(4, CROP_H, W)``, W a multiple of ``REC_STRIDE``.
+
+    The box is padded by a quarter of its height on each side, clipped to
+    the picture and scaled to ``CROP_H`` rows, keeping the aspect ratio.
+    """
+    from PIL import Image
+
+    h_img, w_img = rgb.shape[:2]
+    x0, y0, x1, y1 = box
+    h = max(1, y1 - y0)
+    p = max(1, round(0.25 * h))
+    x0, x1 = max(0, x0 - p), min(w_img, x1 + p)
+    y0, y1 = max(0, y0 - p), min(h_img, y1 + p)
+    patch = rgb[y0:y1, x0:x1, :3]
+    if patch.size == 0:
+        patch = np.zeros((1, 1, 3), np.uint8)
+    scale = CROP_H / patch.shape[0]
+    w = round(patch.shape[1] * scale / REC_STRIDE) * REC_STRIDE
+    w = int(np.clip(w, REC_STRIDE * 4, MAX_CROP_W))
+    img = Image.fromarray(np.ascontiguousarray(patch)).resize((w, CROP_H), Image.BILINEAR)
+    return _planes(np.asarray(img))
+
+
+# --------------------------------------------------------------------------
+# Forward passes (layer for layer as training/textnet/model.py)
+# --------------------------------------------------------------------------
+
+def _conv(w: rt.Weights, name: str, x: NDArray, **kw) -> NDArray:
+    return rt.conv2d(x, w[f"{name}.weight"], w[f"{name}.bias"], **kw)
+
+
+def recognize_logits(w: rt.Weights, crop: NDArray) -> NDArray[np.float32]:
+    """Recognizer: ``(4, CROP_H, W)`` to log-probabilities ``(W / REC_STRIDE, N_CLASSES)``."""
+    relu = rt.relu
+    x = relu(_conv(w, "c1", crop, padding=1))
+    x = rt.max_pool2d(x, 2)
+    x = relu(_conv(w, "c2", x, padding=1))
+    x = rt.max_pool2d(x, 2)
+    x = relu(_conv(w, "c3", x, padding=1))
+    x = relu(_conv(w, "c4", x, padding=1))
+    x = rt.max_pool2d(x, (2, 1))
+    x = relu(_conv(w, "c5", x, padding=1))
+    x = rt.max_pool2d(x, (2, 1))
+    x = relu(_conv(w, "c6", x, padding=(0, 1)))  # (C, 1, T): the height is gone
+    seq = x[None, :, 0]  # (1, C, T)
+    for i, d in enumerate(w.meta["dilations"]):
+        seq = seq + relu(rt.conv1d(seq, w[f"t{i}.weight"], w[f"t{i}.bias"], padding=d, dilation=d))
+    logits = rt.linear(seq[0].T, w["out.weight"], w["out.bias"])
+    m = logits.max(-1, keepdims=True)
+    return (logits - m - np.log(np.exp(logits - m).sum(-1, keepdims=True))).astype(np.float32)
+
+
+def detect_map(w: rt.Weights, rgb: NDArray) -> NDArray[np.float32]:
+    """Detector: ``(H, W, 3)`` picture to text probability per ``DET_STRIDE`` cell."""
+    relu = rt.relu
+    x = _planes(rgb)
+    x = relu(_conv(w, "d1", x, stride=2, padding=1))
+    x = relu(_conv(w, "d2", x, padding=1))
+    x = relu(_conv(w, "d3", x, stride=2, padding=1))
+    for i, d in enumerate(w.meta["dilations"]):
+        x = x + relu(_conv(w, f"r{i}", x, padding=d, dilation=d))
+    return rt.sigmoid(_conv(w, "head", x)[0])
+
+
+# --------------------------------------------------------------------------
+# Boxes from the heatmap
+# --------------------------------------------------------------------------
+
+def merge_boxes(boxes: list[tuple[tuple[int, int, int, int], float]], gap: float = MERGE_GAP
+                ) -> list[tuple[tuple[int, int, int, int], float]]:
+    """Join boxes on the same row whose gap is under ``gap`` × their height (split words)."""
+    out = sorted(boxes, key=lambda b: b[0][0])
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(out)):
+            for j in range(i + 1, len(out)):
+                (a, sa), (b, sb) = out[i], out[j]
+                h = min(a[3] - a[1], b[3] - b[1])
+                overlap = min(a[3], b[3]) - max(a[1], b[1])
+                dx = max(a[0], b[0]) - min(a[2], b[2])
+                if overlap >= 0.6 * h and dx <= gap * max(a[3] - a[1], b[3] - b[1]):
+                    wa, wb = (a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])
+                    box = (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+                    out[i] = (box, (sa * wa + sb * wb) / max(1, wa + wb))
+                    del out[j]
+                    changed = True
+                    break
+            if changed:
+                break
+    return out
+
+
+def boxes_from_map(prob: NDArray, shape: tuple[int, int], threshold: float = DET_THRESHOLD,
+                   min_cells: int = 3) -> list[tuple[tuple[int, int, int, int], float]]:
+    """Connected regions of ``prob`` above ``threshold`` as picture boxes with their mean score.
+
+    Regions on one row separated by less than a word space are joined
+    (``merge_boxes``), since the heatmap can break at the gap between words.
+    """
+    from scipy import ndimage
+
+    lab, n = ndimage.label(prob > threshold)
+    out = []
+    for i, sl in enumerate(ndimage.find_objects(lab), 1):
+        if sl is None:
+            continue
+        cells = lab[sl] == i
+        if cells.sum() < min_cells:
+            continue
+        ys, xs = sl
+        box = (xs.start * DET_STRIDE, ys.start * DET_STRIDE,
+               min(shape[1], xs.stop * DET_STRIDE), min(shape[0], ys.stop * DET_STRIDE))
+        out.append((box, float(prob[sl][cells].mean())))
+    return merge_boxes(out)
+
+
+# --------------------------------------------------------------------------
+# CTC decoding
+# --------------------------------------------------------------------------
+
+def greedy(logp: NDArray) -> str:
+    """Best path: the most likely class per column, repeats merged and blanks dropped."""
+    best = logp.argmax(-1)
+    out, prev = [], 0
+    for k in best:
+        if k != prev and k != 0:
+            out.append(CHARSET[k - 1])
+        prev = k
+    return "".join(out)
+
+
+def weakest(logp: NDArray) -> float:
+    """The lowest top-class probability over the columns where a character wins, 0 if none does.
+
+    A clear reading has every character near 1; one doubtful character
+    (B or 8, a smeared digit) pulls this down even when the line as a
+    whole is likely, so it gates readings better than the line's average.
+    """
+    top = logp.max(-1)
+    chars = logp.argmax(-1) != 0
+    return float(np.exp(top[chars].min())) if chars.any() else 0.0
+
+
+def _lse(a: float, b: float) -> float:
+    if a == -math.inf:
+        return b
+    if b == -math.inf:
+        return a
+    m = max(a, b)
+    return m + math.log(math.exp(a - m) + math.exp(b - m))
+
+
+def _add(beams: dict[str, list[float]], p: str, pb: float, pnb: float) -> None:
+    e = beams.setdefault(p, [-math.inf, -math.inf])
+    e[0], e[1] = _lse(e[0], pb), _lse(e[1], pnb)
+
+
+def beam_search(logp: NDArray, beam: int = 12, prune: float = -8.0) -> list[tuple[str, float]]:
+    """CTC prefix beam search: up to ``beam`` readings with their log-likelihoods, best first."""
+    # prefix: (log p ending in a blank, log p ending in a character)
+    beams: dict[str, tuple[float, float]] = {"": (0.0, -math.inf)}
+    for t in range(logp.shape[0]):
+        row = logp[t]
+        cand = [k for k in range(1, row.size) if row[k] > prune] or [int(row[1:].argmax()) + 1]
+        nxt: dict[str, list[float]] = {}
+        for prefix, (pb, pnb) in beams.items():
+            tot = _lse(pb, pnb)
+            _add(nxt, prefix, tot + float(row[0]), -math.inf)
+            last = prefix[-1] if prefix else None
+            for k in cand:
+                c = CHARSET[k - 1]
+                lp = float(row[k])
+                if c == last:
+                    _add(nxt, prefix, -math.inf, pnb + lp)  # a repeat without a blank collapses
+                    _add(nxt, prefix + c, -math.inf, pb + lp)
+                else:
+                    _add(nxt, prefix + c, -math.inf, tot + lp)
+        beams = dict(sorted(((p, (v[0], v[1])) for p, v in nxt.items()),
+                            key=lambda kv: -_lse(*kv[1]))[:beam])
+    return sorted(((p.strip(), _lse(*v)) for p, v in beams.items()), key=lambda r: -r[1])
+
+
+def ctc_log_likelihood(logp: NDArray, text: str) -> float:
+    """Log-probability that the columns ``logp`` spell ``text`` (CTC forward algorithm)."""
+    lab = [CHARSET.index(c) + 1 for c in text if c in CHARSET]
+    ext = [0]
+    for k in lab:
+        ext += [k, 0]
+    n, t_len = len(ext), logp.shape[0]
+    if t_len == 0:
+        return -math.inf
+    alpha = np.full(n, -np.inf)
+    alpha[0] = logp[0, 0]
+    if n > 1:
+        alpha[1] = logp[0, ext[1]]
+    ext_a = np.array(ext)
+    skip = np.zeros(n, bool)  # a step over the blank in between is allowed
+    skip[2:] = (ext_a[2:] != 0) & (ext_a[2:] != ext_a[:-2])
+    for t in range(1, t_len):
+        prev = alpha
+        a = prev.copy()
+        a[1:] = np.logaddexp(a[1:], prev[:-1])
+        a[2:] = np.where(skip[2:], np.logaddexp(a[2:], prev[:-2]), a[2:])
+        alpha = a + logp[t, ext_a]
+    return float(np.logaddexp(alpha[-1], alpha[-2]) if n > 1 else alpha[-1])
+
+
+def rerank(
+    cands: list[tuple[str, float]], weight: float = GRAMMAR_WEIGHT
+) -> tuple[str, float, float]:
+    """The candidate with the best log-likelihood plus ``weight`` × grammar score per token."""
+    best = None
+    for text, lp in cands:
+        g = callsign.score(text)
+        n = max(1, len(text.split()))
+        s = lp + weight * g * n
+        if best is None or s > best[0]:
+            best = (s, text, lp, g)
+    if best is None:
+        return "", -math.inf, 0.0
+    return best[1], best[2], best[3]
+
+
+# --------------------------------------------------------------------------
+# Public entry points
+# --------------------------------------------------------------------------
+
+@lru_cache(maxsize=4)
+def _load(name: str) -> rt.Weights | None:
+    path = rt.WEIGHTS_DIR / name
+    return rt.load(path) if path.exists() else None
+
+
+def _recognizers() -> tuple[rt.Weights, ...]:
+    return tuple(w for w in (_load(f) for f in REC_FILES) if w is not None)
+
+
+def load_weights() -> tuple[rt.Weights, tuple[rt.Weights, ...]] | None:
+    """The shipped detector and recognizers.
+
+    ``None`` when the detector or every recognizer is missing.
+    """
+    det, recs = _load(DET_FILE), _recognizers()
+    return None if det is None or not recs else (det, recs)
+
+
+def read_logits(rec: rt.Weights | tuple[rt.Weights, ...], crop: NDArray) -> NDArray[np.float32]:
+    """``recognize_logits`` of one recognizer, or of several with their probabilities averaged."""
+    if isinstance(rec, rt.Weights):
+        return recognize_logits(rec, crop)
+    lps = [recognize_logits(w, crop) for w in rec]
+    if len(lps) == 1:
+        return lps[0]
+    return (np.logaddexp.reduce(np.stack(lps), axis=0) - math.log(len(lps))).astype(np.float32)
+
+
+def read_line(rgb: NDArray, box: tuple[int, int, int, int],
+              rec: rt.Weights | tuple[rt.Weights, ...] | None = None, *,
+              beam: int = 12) -> TextRead | None:
+    """Read the text in ``box``; ``None`` without recognizer weights."""
+    rec = rec or _recognizers()
+    if not rec:
+        return None
+    logp = read_logits(rec, crop_line(rgb, box))
+    text, lp, g = rerank(beam_search(logp, beam=beam))
+    n = max(1, len(text))
+    return TextRead(text, tuple(int(v) for v in box), float(math.exp(lp / n)), float(lp), float(g),
+                    weakest(logp))
+
+
+def read_text(rgb: NDArray,
+              weights: tuple[rt.Weights, rt.Weights | tuple[rt.Weights, ...]] | None = None,
+              *, min_confidence: float = 0.0, min_weakest: float = 0.0) -> list[TextRead]:
+    """Find and read every text line on ``rgb`` (``(H, W, 3)`` uint8), top to bottom.
+
+    Readings below ``min_confidence`` (the per-character geometric mean) or
+    ``min_weakest`` (the doubtful-character score, ``TextRead.weakest``)
+    are dropped. Return an empty list when the weights are not shipped.
+    """
+    weights = weights or load_weights()
+    if weights is None:
+        return []
+    det, rec = weights
+    rgb = np.asarray(rgb)
+    out = []
+    for box, _ in boxes_from_map(detect_map(det, rgb), rgb.shape[:2]):
+        r = read_line(rgb, box, rec)
+        if r is not None and r.text and r.confidence >= min_confidence and r.weakest >= min_weakest:
+            out.append(r)
+    return sorted(out, key=lambda r: (r.box[1], r.box[0]))
+
+
+def legibility(reads: list[TextRead]) -> float:
+    """How well a picture's text reads: summed log-likelihood plus grammar, per character.
+
+    Higher is better. Meant for ranking candidate decodes of the same
+    transmission, which share their text; 0 when nothing was read.
+    """
+    n = sum(len(r.text) for r in reads)
+    if n == 0:
+        return 0.0
+    total = sum(r.log_prob + GRAMMAR_WEIGHT * r.grammar * max(1, len(r.text.split()))
+                for r in reads)
+    return total / n
+
+
+__all__ = [
+    "CHARSET", "CONFIDENT", "CROP_H", "N_CLASSES", "TextRead", "beam_search", "boxes_from_map",
+    "crop_line", "ctc_log_likelihood", "detect_map", "encode_label", "greedy", "label_ok",
+    "legibility", "load_weights", "merge_boxes", "read_line", "read_logits", "read_text",
+    "recognize_logits", "rerank", "weakest",
+]

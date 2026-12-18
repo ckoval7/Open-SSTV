@@ -1,0 +1,157 @@
+"""TextNet's NumPy side: crops, heatmap boxes, CTC decoding and the grammar rerank."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from open_sstv.ml import textnet as tn
+
+
+def _logp(path: str, n_per: int = 3, p: float = 0.9) -> np.ndarray:
+    """Columns that spell ``path`` (``_`` is blank), each held ``n_per`` columns."""
+    rows = []
+    for c in path:
+        k = 0 if c == "_" else tn.CHARSET.index(c) + 1
+        row = np.full(tn.N_CLASSES, (1 - p) / (tn.N_CLASSES - 1))
+        row[k] = p
+        rows += [row] * n_per
+    return np.log(np.array(rows))
+
+
+def test_labels_fold_case_and_drop_unknown_characters():
+    assert tn.encode_label("Op: Bob") == tn.encode_label("OP: BOB")
+    assert tn.label_ok("CQ de K1ABC/P 73 1.13 Ø")
+    assert not tn.label_ok("Hello!")
+    assert len(tn.encode_label("A!B")) == 2
+
+
+def test_crop_line_shape():
+    rgb = np.zeros((100, 200, 3), np.uint8)
+    x = tn.crop_line(rgb, (10, 40, 110, 60))
+    assert x.shape[:2] == (4, tn.CROP_H)
+    assert x.shape[2] % tn.REC_STRIDE == 0
+    # 100 × 20 box, padded by 5 on each side: 110 × 30 scaled to 32 rows.
+    assert abs(x.shape[2] - 110 * tn.CROP_H / 30) <= tn.REC_STRIDE
+    assert np.allclose(x, -0.5)
+
+
+def test_boxes_from_map():
+    prob = np.zeros((20, 30), np.float32)
+    prob[2:4, 3:10] = 0.9
+    prob[10:12, 5:6] = 0.9  # two cells: below min_cells
+    boxes = tn.boxes_from_map(prob, (80, 120))
+    assert len(boxes) == 1
+    (box, score), = boxes
+    assert box == (12, 8, 40, 16)
+    assert score == pytest.approx(0.9)
+
+
+def test_greedy_merges_repeats_and_drops_blanks():
+    assert tn.greedy(_logp("K_11_A")) == "K1A"
+    assert tn.greedy(_logp("CC_Q")) == "CQ"
+
+
+def test_beam_search_finds_the_greedy_reading_when_it_is_clear():
+    cands = tn.beam_search(_logp("_K_1_A_B_C_"))
+    assert cands[0][0] == "K1ABC"
+    assert cands[0][1] > cands[-1][1]
+
+
+def test_beam_search_sums_alignments():
+    # Two columns: best path is blank-blank (p .36), but "A" has two paths
+    # (A-blank, blank-A, A-A) adding to .64.
+    lp = np.full((2, tn.N_CLASSES), math.log(1e-6))
+    lp[:, 0] = math.log(0.6)
+    lp[:, tn.CHARSET.index("A") + 1] = math.log(0.4)
+    assert tn.greedy(lp) == ""
+    best, score = tn.beam_search(lp)[0]
+    assert best == "A"
+    assert score == pytest.approx(math.log(0.64), abs=1e-3)
+
+
+def test_rerank_prefers_a_callsign_when_the_picture_is_ambiguous():
+    cands = [("KIFRA", -1.0), ("K1FRA", -1.4)]
+    assert tn.rerank(cands)[0] == "K1FRA"
+    # A clear reading is kept even if it parses worse.
+    assert tn.rerank([("KIFRA", -0.1), ("K1FRA", -6.0)])[0] == "KIFRA"
+
+
+def test_no_weights_reads_nothing(monkeypatch):
+    monkeypatch.setattr(tn, "load_weights", lambda: None)
+    monkeypatch.setattr(tn, "_load", lambda name: None)
+    rgb = np.zeros((64, 64, 3), np.uint8)
+    assert tn.read_text(rgb) == []
+    assert tn.read_line(rgb, (0, 0, 32, 16)) is None
+    assert tn.legibility([]) == 0.0
+
+
+def test_weakest_is_the_most_doubtful_character():
+    lp = _logp("K_1_A")
+    lp[7] = np.log(np.full(tn.N_CLASSES, 0.4 / (tn.N_CLASSES - 1)))  # one "1" column drops to 0.6
+    lp[7, tn.CHARSET.index("1") + 1] = np.log(0.6)
+    assert tn.weakest(lp) == pytest.approx(0.6, abs=1e-6)
+    assert tn.weakest(_logp("___")) == 0.0
+
+
+def test_ctc_log_likelihood_sums_every_alignment():
+    lp = np.full((2, tn.N_CLASSES), math.log(1e-6))
+    lp[:, 0] = math.log(0.6)
+    lp[:, tn.CHARSET.index("A") + 1] = math.log(0.4)
+    # "A": A-blank, blank-A, A-A = .24 + .24 + .16; "" : blank-blank = .36
+    assert tn.ctc_log_likelihood(lp, "A") == pytest.approx(math.log(0.64), abs=1e-4)
+    assert tn.ctc_log_likelihood(lp, "") == pytest.approx(math.log(0.36), abs=1e-4)
+    # "AA" needs a blank between the two As: impossible in two columns.
+    assert tn.ctc_log_likelihood(lp, "AA") < -20
+    assert tn.ctc_log_likelihood(_logp("_K_1_"), "K1") > tn.ctc_log_likelihood(_logp("_K_1_"), "KI")
+
+
+def test_merge_boxes_joins_words_but_not_separate_items():
+    words = [((10, 10, 40, 30), 0.8), ((48, 11, 90, 30), 0.6)]  # gap 8, height 20
+    (box, _), = tn.merge_boxes(words)
+    assert box == (10, 10, 90, 30)
+    apart = [((10, 10, 40, 30), 0.8), ((100, 10, 140, 30), 0.8)]  # gap 60: two items
+    assert len(tn.merge_boxes(apart)) == 2
+    stacked = [((10, 10, 40, 30), 0.8), ((10, 34, 40, 54), 0.8)]  # lines above each other
+    assert len(tn.merge_boxes(stacked)) == 2
+
+
+_SHIPPED = tn.load_weights()
+needs_weights = pytest.mark.skipif(_SHIPPED is None, reason="TextNet weights not installed")
+
+
+@needs_weights
+def test_shipped_weights_use_this_charset():
+    det, recs = _SHIPPED
+    assert len(recs) == len(tn.REC_FILES)
+    for rec in recs:
+        assert rec.meta["charset"] == tn.CHARSET
+        assert rec["out.weight"].shape[0] == tn.N_CLASSES
+
+
+@needs_weights
+@pytest.mark.parametrize(
+    ("text", "size"), [("CQ DE W1AW", 24), ("K3ABC 599 OHIO", 20), ("VE3XYZ FN03", 28)]
+)
+def test_shipped_weights_read_a_rendered_line(text, size):
+    from PIL import Image, ImageDraw, ImageFont
+
+    img = Image.new("RGB", (320, 256), (40, 60, 90))
+    ImageDraw.Draw(img).text((20, 100), text, font=ImageFont.load_default(size=size),
+                             fill=(255, 255, 255))
+    rgb = np.asarray(img).astype(np.float64)
+    rgb = np.clip(rgb + np.random.default_rng(0).normal(0, 6, rgb.shape), 0, 255).astype(np.uint8)
+    reads = tn.read_text(rgb)
+    assert [r.text for r in reads] == [text]
+    x0, y0, x1, y1 = reads[0].box
+    assert x0 <= 24
+    assert y0 <= 130
+    assert y1 >= 100
+    assert reads[0].confidence > 0.8
+
+
+@needs_weights
+def test_shipped_weights_read_nothing_in_noise():
+    rgb = np.random.default_rng(1).integers(0, 256, (256, 320, 3), dtype=np.uint8)
+    assert not [r for r in tn.read_text(rgb) if r.confident]

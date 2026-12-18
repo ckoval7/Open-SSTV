@@ -9,7 +9,9 @@ the preceding layer at export, so every op here is a plain convolution,
 matrix product or elementwise function.
 
 Layouts follow PyTorch: ``conv1d`` takes ``(N, C, T)`` and weights
-``(out, in, k)``; ``linear`` takes ``(..., in)`` and weights ``(out, in)``.
+``(out, in, k)``; ``conv2d`` takes ``(C, H, W)`` (one image) and weights
+``(out, in, kh, kw)``; ``linear`` takes ``(..., in)`` and weights
+``(out, in)``.
 """
 from __future__ import annotations
 
@@ -85,6 +87,40 @@ def conv1d(
     return y.astype(np.float32, copy=False)
 
 
+def _pair(v: int | tuple[int, int]) -> tuple[int, int]:
+    return (v, v) if isinstance(v, int) else (int(v[0]), int(v[1]))
+
+
+def conv2d(
+    x: NDArray,
+    w: NDArray,
+    b: NDArray | None = None,
+    *,
+    stride: int | tuple[int, int] = 1,
+    padding: int | tuple[int, int] = 0,
+    dilation: int | tuple[int, int] = 1,
+) -> NDArray[np.float32]:
+    """2-D convolution (cross-correlation, as in PyTorch) of one ``(C, H, W)`` image."""
+    (sh, sw), (ph, pw), (dh, dw) = _pair(stride), _pair(padding), _pair(dilation)
+    if ph or pw:
+        x = np.pad(x, ((0, 0), (ph, ph), (pw, pw)))
+    kh, kw = w.shape[-2:]
+    cols = sliding_window_view(x, (dh * (kh - 1) + 1, dw * (kw - 1) + 1), axis=(1, 2))
+    cols = cols[:, ::sh, ::sw, ::dh, ::dw]  # C H' W' kh kw
+    y = np.tensordot(w, cols, axes=([1, 2, 3], [0, 3, 4]))  # O H' W'
+    if b is not None:
+        y += b[:, None, None]
+    return y.astype(np.float32, copy=False)
+
+
+def max_pool2d(x: NDArray, kernel: int | tuple[int, int]) -> NDArray:
+    """Non-overlapping max pooling of ``(C, H, W)``; a ragged edge is dropped, as in PyTorch."""
+    kh, kw = _pair(kernel)
+    c, h, w = x.shape
+    h, w = h // kh, w // kw
+    return x[:, : h * kh, : w * kw].reshape(c, h, kh, w, kw).max(axis=(2, 4))
+
+
 def linear(x: NDArray, w: NDArray, b: NDArray | None = None) -> NDArray[np.float32]:
     """``x @ w.T + b`` over the last axis."""
     y = x @ w.T
@@ -107,6 +143,6 @@ def softmax(x: NDArray, axis: int = -1) -> NDArray:
 
 
 __all__ = [
-    "FORMAT_VERSION", "WEIGHTS_DIR", "Weights", "conv1d", "linear", "load", "relu", "save",
-    "sigmoid", "softmax",
+    "FORMAT_VERSION", "WEIGHTS_DIR", "Weights", "conv1d", "conv2d", "linear", "load",
+    "max_pool2d", "relu", "save", "sigmoid", "softmax",
 ]

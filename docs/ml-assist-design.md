@@ -113,24 +113,34 @@ distributions are averaged before the offset is chosen.
   model per 256-line image in NumPy, against several seconds for the
   restore itself.
 
-### TextNet: detect, read and critique (about 1.2M params)
+### TextNet: detect and read (105k + 2 × 758k params, 6.5 MB)
 
-- **Detector:** a small FCN over RGBL, the text-region map and the LineNet
-  quality map. It outputs a text heatmap and a character-height map. Boxes
-  come from connected components.
-- **Recognizer:** a CRNN with CTC over each box crop, normalized to a fixed
-  height. Charset: `A–Z 0–9 / - . space`, plus `Ø`, which some templates use
-  for zero.
-- **Decoding:** CTC beam search weighted by the grammar from stage 5.
-  Optional priors: the user's own log, recently decoded callsigns, and the
-  callsign field of any CW ID or VIS-extension data.
-- **Critic:** the total grammar-weighted log-likelihood over the detected
-  text is a "legibility" score. `deep_search` already tries candidate decode
-  parameters, and it can rank them by this score plus a sharpness term. The
-  model steers the choice and still paints nothing.
-- **Output to the user:** recognized strings with confidences and boxes, as
-  an overlay and as text in the RX log. Strings that disagree across
-  candidate decodes are flagged, not resolved silently.
+- **Detector:** a small FCN over RGBL (two stride-2 convolutions, then
+  dilated residual blocks) gives a text heatmap at a quarter of the picture's
+  resolution. Boxes are its connected components, joined into lines when
+  two boxes share a row and the gap between them is under 0.8 of the line
+  height.
+- **Recognizer:** a CRNN with CTC. Each box is padded, scaled to 32 rows
+  and read by six convolutions, then dilated 1-D convolutions over the
+  columns (no recurrent layer, so NumPy runs it fast). One output column
+  covers 4 crop pixels. Charset: `A–Z 0–9 / - . : space`, plus `Ø`, which
+  some templates use for zero. Two recognizers trained from different
+  seeds are averaged.
+- **Decoding:** CTC prefix beam search (beam 12). The candidates are
+  reranked by the stage 5 grammar (`callsign.score`), weighted by the
+  number of tokens. Priors from the user's log or a CW ID are not used yet.
+- **Confidence:** each read carries `exp(log p / n)` over its columns and
+  the weakest column's top probability. Only reads at `CONFIDENT` (0.9) or
+  above are presented as text; the rest are flagged as uncertain. This is
+  the "no hallucination" rule for text: the model may fail to read, but a
+  read it calls confident is right 92 % of the time on validation.
+- **Critic (tried, not used):** the grammar-weighted likelihood of the
+  detected text was meant to rank candidate decodes in `deep_search`. On
+  the card corpus it picked between steered and unsteered decodes no
+  better than always steering (see "Phase 4 results"), so `deep_search`
+  does not call it. `legibility()` stays in `textnet` for phase 5.
+- **Output to the user (phase 5):** recognized strings with confidences and
+  boxes, as an overlay and as text in the RX log.
 
 ## Training data
 
@@ -280,11 +290,17 @@ src/open_sstv/core/callsign.py       grammar: calls, grids, reports, repairs
 src/open_sstv/ml/runtime.py          NumPy ops + .npz loader
 src/open_sstv/ml/linenet.py          feature extraction + LineNet forward
 src/open_sstv/ml/textnet.py          detector, recognizer, CTC beam
-src/open_sstv/ml/weights/*.npz       shipped weights (LineNet: 2 × 2.9 MB)
+src/open_sstv/ml/weights/*.npz       shipped weights (LineNet: 2 × 2.9 MB;
+                                     TextNet: 0.4 MB detector,
+                                     2 × 3.0 MB recognizers)
 training/                            torch models, datagen, train loops,
                                      export, parity checks (not packaged)
 training/linenet/                    make_data (features + labels), model,
                                      train (exports linenet.npz)
+training/textnet/                    make_data (decoded pictures aligned
+                                     to the clean ones), synth (degraded
+                                     text lines), model, train_rec,
+                                     train_det, eval_real, critic_study
 training/oracle_timing.py            restore PSNR with oracle and LineNet
                                      timing on the validation shard
 training/bench.py                    scoring: hfchannel corpus, callsign-card
@@ -292,8 +308,9 @@ training/bench.py                    scoring: hfchannel corpus, callsign-card
 ```
 
 Every export checks torch against NumPy (LineNet: max abs difference
-8e-6). CI runs the NumPy side only (`tests/ml`): the ops against their
-definitions, and the steer hook with synthetic weights.
+8e-6; TextNet: 2e-5). CI runs the NumPy side only (`tests/ml`): the ops
+against their definitions, the steer hook with synthetic weights, and
+the shipped TextNet weights reading rendered lines.
 
 ## Phase 0 status (17 Dec 2026)
 
@@ -406,7 +423,11 @@ usable). The tracker is within 0.25 ms of the dominant path on 72 % of
 lines; LineNet on 92 %.
 
 **What the steer is worth.** Restore PSNR on `val_shard2`
-(`training/oracle_timing.py --all`), against the tracker and the oracles:
+(`training/textnet/                    make_data (decoded pictures aligned
+                                     to the clean ones), synth (degraded
+                                     text lines), model, train_rec,
+                                     train_det, eval_real, critic_study
+training/oracle_timing.py --all`), against the tracker and the oracles:
 
 | channel | n | tracker | LineNet | dominant at sync | dominant over the line |
 |---|---|---|---|---|---|
@@ -454,6 +475,85 @@ recordings from a long-path or evening band.
 `steer` is off by default (`restore_image` and `deep_search`); phase 5
 adds the setting.
 
+## Phase 4 results (18 Dec 2026)
+
+**Runtime.** `runtime.py` gains `conv2d` (strided windows and
+`tensordot`) and `max_pool2d`. Batch norm is folded into the convolutions
+at export. Torch and NumPy agree to 2e-5 (recognizer) and 1.5e-7
+(detector). Reading a 320 × 256 picture takes 0.16–0.44 s in NumPy,
+depending on how much text it has.
+
+**Data.** `training/textnet/make_data.py` decodes each generated
+transmission the way the app does: the deep search on the validation
+shard, and on training data a faster path (VIS, line grid,
+`restore_image` with the steer) that is within 0–4 grey levels of it.
+It then shifts the result into the clean picture's coordinates, so the
+generator's text boxes apply. Training: 17,043 transmissions (15,000
+from the generation box, 2,043 local), 36,215 usable lines for the
+recognizer and 9,096 pictures with labelled text for the detector.
+Validation: 977 transmissions, 2,087 lines. On top of the decoded lines,
+each recognizer epoch adds 60,000 synthetic ones (`synth.py`: photo or
+procedural backgrounds, multipath copies, row jitter, chroma smear, noise
+and streaks); they lift exact validation reads from 0.24 to 0.40.
+
+**Validation** (beam search with the grammar):
+
+| model | exact lines | CER | exact by SNR <0 / 0–10 / 10+ dB |
+|---|---|---|---|
+| recognizer, decoded lines only | 0.24 | | |
+| recognizer run 3 (+ synthetic) | 0.420 | 0.352 | 0.13 / 0.33 / 0.55 |
+| recognizer run 4 (full data) | 0.425 | 0.351 | 0.15 / 0.33 / 0.55 |
+| detector run 3 | box recall 0.57, precision 0.54, cell F1 0.73 at threshold 0.5 | | |
+
+**Confidence.** On validation callsigns, reads at confidence ≥ 0.9 are
+right 92 % of the time and keep 80 % of the right ones. Adding the
+weakest-column test raised that to 93 % and cost more right reads, so
+`CONFIDENT` is the confidence alone.
+
+**Real decodes** (`training/textnet/eval_real.py`). Card: the callsign
+card corpus, 310 decoded recordings, 3,720 lines. Meme: 60 hand-labelled
+lines from meme_sources. "Recognizer" reads the labelled box;
+"end to end" also finds it.
+
+| | card | meme |
+|---|---|---|
+| recognizer exact / callsigns | 0.241 / 0.327 | 0.45 / 0.69 |
+| end-to-end exact / callsigns | 0.177 / 0.273 | 0.35 / 0.58 |
+| lines read confidently | 10.3 % | 28 % |
+| of those, exact | 88 % | 100 % |
+| confident callsigns right / wrong | 278 / 24 | 10 / 0 |
+| confident reads with no text under them | 18 in 310 pictures | |
+
+End-to-end exact by preset: `clean` 0.58, `awgn` 0.48, `ccir_good`
+0.31, `ft8_neighbour` 0.25, `nvis_40m` 0.24, `ccir_flutter` 0.23,
+`20m_evening` 0.18, `ccir_moderate` 0.17, `14230_busy` 0.13,
+`summer_qrn` 0.10, `ccir_poor` 0.10; `contest`, `polar_flutter` and
+`itu_high_disturbed` 0. On the clean card, 11 of 12 lines are right
+(one reads a G as C).
+
+**What was tried on the way:**
+
+| change | result | kept? |
+|---|---|---|
+| Synthetic lines alongside the decoded ones | val exact 0.24 → 0.40; meme callsigns 0.73 | yes |
+| Greedy decoding instead of the grammar beam | fewer false callsigns (346 against 561 on validation), fewer right ones | beam, with the confidence gate doing the filtering |
+| Two recognizers averaged | card wrong callsigns 1,193 → 997, meme exact 0.43 against 0.40 and 0.38 alone (runs 2 and 3) | yes (runs 3 and 4) |
+| Merging same-row boxes across word gaps | detector precision 0.38 → 0.53 | yes |
+| Detector retrained on the full data | end-to-end exact on the card 0.147 → 0.177 | yes |
+| Critic: pick steered or unsteered decode by text likelihood | text-box PSNR 12.83 against 12.98 for always steering; exact lines equal (0.207) | no |
+
+The critic study (`critic_study.py`) also measured what the LineNet steer
+is worth for reading: exact lines 0.184 without it and 0.207 with it, on
+the same 310 recordings. The ceiling for a perfect chooser was 0.208, so
+steering every decode is already within a line or two of the best choice.
+
+Where it falls short: the detector misses about 40 % of text boxes,
+which is most of the gap between recognizer and end-to-end numbers.
+Heavy flutter and impulsive noise (`polar_flutter`, `contest`,
+`itu_high_disturbed`) read nothing. Captions in free English (memes)
+lean on the ham-vocabulary grammar and read worse than calls and
+exchanges.
+
 ## Phases
 
 0. Bench harness: a corpus variant with a callsign overlay, OCR metrics,
@@ -467,7 +567,7 @@ adds the setting.
 3. LineNet: data generator, training, wired into `restore_image` and
    `deep_search`. Done (timing head); Δf, quality and denoise strength
    are still to use.
-4. TextNet: detector, recognizer, grammar beam search, critic in
-   `deep_search`.
+4. TextNet: detector, recognizer, grammar beam search. Done; the critic
+   was tried and is not used (see "Phase 4 results").
 5. GUI/CLI: a setting toggle, the text overlay, recognized calls in the RX
    log.

@@ -1,0 +1,85 @@
+"""Text-line patches from ``make_data`` output, for the recognizer and detector.
+
+``patches(dirs)`` cuts each labelled line out of its decoded picture with
+a margin, so training can jitter the box without reopening the PNG. The
+result is cached next to the data (``rec_cache.npz``).
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from open_sstv.ml import textnet as tn
+
+MARGIN = 0.6  # of the box height, kept around each patch for jitter
+MIN_NCC = 0.4  # decodes aligned worse than this are failures, not hard examples
+
+
+def _samples(d: Path):
+    for j in sorted(d.glob("*.json")):
+        info = json.loads(j.read_text())
+        if info.get("ncc", -1) < MIN_NCC or not (d / f"{j.stem}.png").exists():
+            continue
+        yield j.stem, info
+
+
+def _extract(d: Path) -> dict:
+    texts, patches, boxes, snr, seeds = [], [], [], [], []
+    for stem, info in _samples(d):
+        items = [t for t in info["text"] if tn.label_ok(t["text"]) and t["text"].strip()]
+        if not items:
+            continue
+        img = np.asarray(Image.open(d / f"{stem}.png").convert("RGB"))
+        top, bottom = info["rows"]
+        for t in items:
+            x0, y0, x1, y1 = t["box"]
+            if y0 < top or y1 > bottom or y1 - y0 < 4 or x1 - x0 < 4:
+                continue
+            m = int(np.ceil(MARGIN * (y1 - y0)))
+            px0, py0 = max(0, x0 - m), max(0, y0 - m)
+            px1, py1 = min(img.shape[1], x1 + m), min(img.shape[0], y1 + m)
+            patches.append(img[py0:py1, px0:px1].copy())
+            boxes.append((x0 - px0, y0 - py0, x1 - px0, y1 - py0))
+            texts.append(t["text"])
+            snr.append(info["snr_db"])
+            seeds.append(int(stem))
+    return {"texts": texts, "patches": patches, "boxes": boxes, "snr": snr, "seeds": seeds}
+
+
+def patches(dirs: list[str | Path]) -> dict:
+    """Every labelled line in ``dirs``: ``texts``, ``patches`` (uint8), ``boxes`` (in the patch), ``snr``."""
+    out: dict = {"texts": [], "patches": [], "boxes": [], "snr": [], "seeds": []}
+    for d in (Path(x).expanduser() for x in dirs):
+        cache = d / "rec_cache.npz"
+        n_json = len(list(d.glob("*.json")))
+        part = None
+        if cache.exists():
+            z = np.load(cache, allow_pickle=True)
+            if int(z["n_json"]) == n_json:
+                part = z["part"].item()
+        if part is None:
+            part = _extract(d)
+            np.savez(cache, part=np.array(part, dtype=object), n_json=n_json)
+        for k in out:
+            out[k] += list(part[k])
+    return out
+
+
+def jitter_crop(patch: np.ndarray, box, rng: np.random.Generator | None) -> np.ndarray:
+    """``tn.crop_line`` of ``box`` in ``patch``, with the box moved and resized at random."""
+    x0, y0, x1, y1 = box
+    if rng is not None:
+        h = y1 - y0
+        x0 += rng.normal(0, 0.15) * h
+        x1 += rng.normal(0, 0.15) * h
+        y0 += rng.normal(0, 0.08) * h
+        y1 += rng.normal(0, 0.08) * h
+        if rng.random() < 0.3:  # stretch, as tall or narrow fonts do
+            s = rng.uniform(0.75, 1.3)
+            cx = (x0 + x1) / 2
+            x0, x1 = cx - (cx - x0) * s, cx + (x1 - cx) * s
+    box = (int(round(x0)), int(round(y0)), int(round(max(x1, x0 + 4))), int(round(max(y1, y0 + 4))))
+    return tn.crop_line(patch, box)
