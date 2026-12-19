@@ -72,8 +72,8 @@ def test_image_without_header_at_low_snr() -> None:
     assert abs(img.start_s - 4.0) < 0.05
 
 
-def test_recording_that_starts_mid_image_fills_the_bottom() -> None:
-    """The live decoder would put the surviving lines at the top."""
+def test_partial_image_without_a_header_starts_at_the_top() -> None:
+    """Sync cannot place lines in the image, so they go at the top, as live."""
     pcm, vis_end = _audio(Mode.ROBOT_36)
     spec = MODE_TABLE[Mode.ROBOT_36]
     line = spec.line_time_ms / 1000.0 * FS
@@ -82,12 +82,11 @@ def test_recording_that_starts_mid_image_fills_the_bottom() -> None:
     assert len(found) == 1
     img = found[0]
     # Lines 101–239 survive; line 100's sync was cut.
-    assert img.first_row in (100, 102)
-    assert img.first_row % 2 == 0
-    assert img.first_row + img.lines == spec.height
+    assert img.first_row == 0
+    assert img.lines in range(spec.height - 102, spec.height - 99)
     pixels = np.asarray(img.image)
-    assert not pixels[: img.first_row].any()
-    assert pixels[img.first_row + 2 :].mean() > 40
+    assert pixels[2 : img.lines].mean() > 40
+    assert not pixels[img.lines :].any()
 
 
 def test_line_count_chooses_between_modes_with_the_same_timing() -> None:

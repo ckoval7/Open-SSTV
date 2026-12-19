@@ -218,7 +218,10 @@ grid. If no known VIS is present, it searches overlapping 12 s windows.
    The run starting at line zero must reach a significance of 4.5.
    On air, valid headers at −8 dB SNR in a 2500 Hz bandwidth scored
    at least 5.8. False starts scored at most 3.3.
-2. Track lines after each confirmed header. Stop at the next confirmed
+2. Track lines after each confirmed header, and keep the run from line
+   zero while its significance stays at 4.5 or more. The header has
+   already shown an image here, so this run does not need the 9 that
+   sync found without a header needs. Stop at the next confirmed
    header with the same line timing, as when a station restarts.
    With different timing, track both transmissions independently.
    Two stations can overlap.
@@ -273,9 +276,11 @@ shortest mode with matching timing that fits the line count. Allow
 up to 10 % over its nominal height. This separates Martin M3 and M4
 from M1 and M2, and Scottie S3 and S4 from S1 and S2.
 
-Place the first recovered line at the top. If the recording begins
-mid-image and sync ends within the recording, align the recovered
-lines with the bottom instead. Fill missing rows with black. One
+Place the first recovered line at the top, and fill missing rows with
+black. Sync cannot tell a recording that begins mid-image from one
+that begins at the image and fades before its end; Open-SSTV saves
+its recordings from the first line, so the top is the likelier
+place. One
 sync line spans two display rows in PD modes.
 
 ### Image restoration

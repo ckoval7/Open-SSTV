@@ -459,7 +459,10 @@ def _from_vis(
     line = spec.line_time_ms / 1000.0 * fs
     audio, lo, starts, evidence = _vis_lines(arr, fs, vis, limit, spec.height)
     ext = _extent(evidence, anchored=True)
-    if ext is None or ext[1] < MIN_LINES or ext[2] < MIN_SYNC_Z:
+    # The header and the sync after it (``_header_has_sync``) already
+    # show an image here, so its lines need only the header's bar, not
+    # the higher one for sync found without a header.
+    if ext is None or ext[1] < MIN_LINES or ext[2] < _CONFIRM_Z:
         return None
     starts = starts[: ext[1]]
     image = _render(
@@ -551,8 +554,10 @@ def _from_sync(
     n = b - a
     if n < MIN_LINES:
         return None
-    # A recording that starts partway through an image holds its bottom rows.
-    first_row = spec.height - n if (lo == 0 and not start_seen and end_seen) else 0
+    # Sync alone cannot tell a recording that starts mid-image from one
+    # that starts at the image and fades early. Open-SSTV saves its
+    # recordings from the first line, so the lines go at the top.
+    first_row = 0
     starts = track_line_starts(
         score, fs, period, n, float(positions[a]), refine=True, valid_len=valid
     )

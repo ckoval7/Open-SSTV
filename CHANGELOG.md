@@ -94,6 +94,17 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Decode Audio finds slightly mistuned images that have no VIS
+  header.** An image about 60 Hz off frequency could decode live but
+  not from its recording. Decode Audio now finds it.
+- **Decode Audio keeps weak images that start with a VIS header.** A
+  header followed by sync used to need as much sync over the whole
+  image as an image found without a header, so a weak image could
+  decode live and come back empty from its recording.
+- **Partial images without a header start at the top.** Decode Audio
+  used to move a picture that faded before its end down to the bottom
+  of the frame. It now puts the lines at the top, as the live decoder
+  does.
 - **Fewer misplaced lines after a sender audio dropout.** When the
   sending station's sound card skips or repeats audio, Decode Audio and
   `--deep` now put the lines right after the jump in the right place,
