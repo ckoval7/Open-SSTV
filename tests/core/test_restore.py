@@ -111,8 +111,13 @@ def test_header_snr_is_the_fallback() -> None:
     assert restore_image(audio, FS, MODE_TABLE[Mode.ROBOT_36], grid[:1], 0.0, 20.0) is None
 
 
-def test_bandwidth_widens_with_snr_and_shorter_pixels() -> None:
+def test_bandwidth_widens_with_snr_and_shorter_pixels(monkeypatch: pytest.MonkeyPatch) -> None:
+    from open_sstv.core import restore  # noqa: PLC0415
+
     m1, m2 = MODE_TABLE[Mode.MARTIN_M1], MODE_TABLE[Mode.MARTIN_M2]
+    # By default, the live decoder's cutoff (light smoothing keeps its noise).
+    assert restore_bandwidth(15.0, m1) == demod_bandwidth_for_snr(15.0, m1)
+    monkeypatch.setattr(restore, "_WIDE_BANDWIDTH", True)
     widths = [restore_bandwidth(s, m1) for s in (-10.0, 0.0, 10.0, 20.0, 40.0)]
     assert widths == sorted(widths)
     assert restore_bandwidth(15.0, m2) > restore_bandwidth(15.0, m1)
@@ -144,7 +149,9 @@ def test_burst_lines_are_rebuilt_from_their_neighbours() -> None:
     assert restored is not None
     rows = list(hit)
     live = _live(noisy, mode, grid, 20.0)
-    assert _psnr(restored[rows], pic[rows]) > _psnr(live[rows], pic[rows]) + 6.0
+    # 6 dB under the stronger smoothing used before; the lighter, texture-
+    # keeping default rebuilds burst lines less (+4.9 dB here).
+    assert _psnr(restored[rows], pic[rows]) > _psnr(live[rows], pic[rows]) + 4.5
 
 
 def test_cancel_returns_none() -> None:

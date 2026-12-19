@@ -288,11 +288,10 @@ decoder’s pixel processing. Live reception is unchanged.
 1. Estimate SNR from the sync pulses across the image. The VIS header
    can differ from the image by 10 dB. Use the header SNR if the pulses
    cannot be measured and a header is available.
-2. Set the demodulator lowpass cutoff from the SNR and pixel duration.
-   Shorter pixels need more bandwidth. On good signals, a wider passband
-   preserves edges, and later filtering reduces the extra noise. For
-   Martin M1 at 15 dB SNR, the cutoff is about 1200 Hz for restoration
-   and 740 Hz for live reception.
+2. Demodulate with the live decoder's lowpass cutoff (740 Hz for
+   Martin M1 at 15 dB SNR). A wider passband keeps sharper edges, but the
+   extra noise it admits needs smoothing strong enough to flatten
+   texture. Edges are sharpened after smoothing instead (step 6).
 3. For each channel scan, take the median frequency over the middle
    60 % of each pixel. Keep floating-point values up to 64 levels below
    black or above white. Clipping to black and white before averaging
@@ -310,11 +309,17 @@ decoder’s pixel processing. Live reception is unchanged.
    each row from differences between adjacent pixels along the row.
    Horizontal edges leave this estimate unchanged. For rows affected
    by static, and rows with a rebuilt colour, give more weight to
-   similar patches in cleaner rows. The strength is lighter than the
-   one that maximises PSNR, which washed out colour and smeared fine
-   detail.
-6. Scale the colour planes back up towards the colour the noisy image
-   holds, less the noise, so that smoothing does not wash colour out.
+   similar patches in cleaner rows. Luma is smoothed lightly: a patch
+   counts as fully similar only when it matches exactly, so fine texture
+   such as snow, fur or grain is kept. The smoothing that maximises PSNR
+   flattened it to a plastic look and washed out colour.
+6. Sharpen luma along each line with an unsharp mask, only at edges
+   that stand clear of the noise left after smoothing; flat areas and
+   texture are left as they are. Replace isolated colour spots (FM clicks
+   in a colour scan, which no similar patch averages away) with their
+   neighbourhood's median. Scale the colour planes back up towards the
+   colour the noisy image holds, less the noise, so that smoothing does
+   not wash colour out.
 7. Convert to RGB and clip each channel to the black-to-white range.
 
 The gain comes from correlations between nearby pixels, rows, and
@@ -324,15 +329,20 @@ image:
 
 | Mode | Input SNR | Live PSNR | Restored PSNR |
 | --- | ---: | ---: | ---: |
-| Martin M1 | 20 dB | 27.7 dB | 37.1 dB |
-| Martin M1 | 10 dB | 20.9 dB | 30.2 dB |
-| Martin M1 | 0 dB | 14.7 dB | 21.4 dB |
-| Martin M1 | −5 dB | 10.0 dB | 14.2 dB |
-| Scottie S1 | 10 dB | 20.8 dB | 29.5 dB |
-| PD 120 | 10 dB | 16.4 dB | 21.5 dB |
-| PD 120 | 0 dB | 11.8 dB | 15.4 dB |
+| Martin M1 | 20 dB | 27.7 dB | 32.5 dB |
+| Martin M1 | 10 dB | 20.9 dB | 26.9 dB |
+| Martin M1 | 0 dB | 14.7 dB | 19.2 dB |
+| Martin M1 | −5 dB | 10.0 dB | 13.3 dB |
+| Scottie S1 | 10 dB | 20.8 dB | 26.2 dB |
+| PD 120 | 10 dB | 16.4 dB | 21.7 dB |
+| PD 120 | 0 dB | 11.8 dB | 14.9 dB |
 | Robot 36 | 10 dB | 16.6 dB | 20.9 dB |
-| Robot 36 | 0 dB | 11.8 dB | 15.3 dB |
+| Robot 36 | 0 dB | 11.8 dB | 14.6 dB |
+
+PSNR rewards smoothing. Stronger smoothing scores up to 3 dB higher on
+these synthetic images, but it flattens texture, so the default trades
+some PSNR for detail. On noiseless recordings, restoration stays within
+0.5 dB of the live decoder.
 
 In on-air examples with VIS header SNRs from about −7 to 15 dB,
 text and callsigns were easier to read after restoration. Below

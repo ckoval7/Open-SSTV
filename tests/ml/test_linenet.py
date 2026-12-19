@@ -107,6 +107,11 @@ def test_steer_without_weights_changes_nothing(monkeypatch):
 
 
 def test_steer_moves_lines_by_the_predicted_offset(tmp_path, monkeypatch):
+    from open_sstv.core import restore
+
+    # SNR is measured on the grid given, early or not; pin the bandwidth it
+    # sets so that only the steer differs.
+    monkeypatch.setattr(restore, "restore_bandwidth", lambda snr, spec: 1000.0)
     spec, pcm, grid, pic = _signal(Mode.MARTIN_M1)
     plain = restore_image(pcm, FS, spec, grid, 0.0, 30.0)
     zero = _random_weights(tmp_path, 0.0)

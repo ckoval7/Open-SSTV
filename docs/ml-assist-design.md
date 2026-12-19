@@ -766,7 +766,8 @@ Three changes to `restore.py`, then a lighter NLM:
   the noise allowed for) for Robot 36 and PD, where the full restore
   cost up to 0.7 dB.
 - **Lighter NLM:** h 0.5 luma, 0.7 colour (was 0.8 and 1.5), chosen by
-  the user from side-by-side on-air sheets.
+  the user from side-by-side on-air sheets (superseded the next day; see
+  "Texture and sharpness").
 
 Card corpus (117 recordings, Martin M1, Scottie S1, Robot 36 at 3, 8
 and 15 dB, no steer):
@@ -784,6 +785,38 @@ the lighter strength. Against the live decoder on the exact grid, Martin
 M1 and Scottie S1 keep their gain within 0.5 dB from -5 to 10 dB (+9 dB
 rather than +12 at 20 dB); PD 120 and Robot 36 lose 1-1.5 dB of it at
 5 dB and below, still gaining 3.4-5 dB.
+
+**Texture and sharpness (19 Dec).** On a weak Robot 36 (about 2 dB) and
+a Scottie S2 (10 dB) from the air, the denoised pictures were still
+smeared and plastic next to the live decode. The "lighter" h above had
+barely changed anything: NLM weighted every patch within the expected
+noise distance at 1 (`max(dist - expected, 0)`), so h only shaped the
+tail, and most of the smoothing came from that dead band. Changes:
+
+- `_LUMA_FLOOR = 0`: luma weight falls from the first difference;
+  colour keeps the dead band.
+- `_LUMA_H = 0.65`, chosen from on-air sheets (0.5 and 0.8 tried).
+- Live demodulator bandwidth (`_WIDE_BANDWIDTH = False`): the wide one
+  needs strong smoothing; with light smoothing it cost 1-5 dB.
+- `_DESPOT = 2`: colour more than 2 sigma from its 5x5 median is replaced
+  by it. FM clicks in a colour scan leave saturated spots no similar
+  patch averages away; they read as content and break up shapes.
+- Edge-gated horizontal unsharp mask on luma (amount 1, sigma 1 px),
+  full at edges over twice the leftover noise, none below it, and faded
+  out from 20 to 30 dB SNR (a noiseless Martin M1 lost 8 dB to it).
+  Ungated, or adding back vertically averaged removed detail, lost on
+  both PSNR and edge fidelity.
+
+Synthetic grid (Martin M1, Scottie S1, Robot 36, PD 50 at 15, 5, 0 dB;
+mean PSNR / edge-gradient NCC): live 17.45 / 0.204, previous default
+23.52 / 0.371, h 0.65 unsharpened 22.43 / 0.281, shipped 21.98 / 0.300.
+Card corpus: PSNR 14.97 (15.88 before), saturation kept 0.915 (same),
+edge NCC 0.499 (0.530), confident text right / wrong 110 / 15 (107 / 19).
+On the hfchannel corpus through `--deep` (312 files), decoding is
+unchanged (99.0 %) and PSNR is 0.63 dB below the phase 4.5 restore; the
+noiseless recordings stay within 0.5 dB of the plain decoder. PSNR and
+edge NCC both reward smoothing; the setting was chosen by eye for
+texture, at that measured cost.
 
 **ID-confirmed lines.** An ID match made a whole line confident. On air,
 the detector boxed a house and KB3RCO as one line; the house read as

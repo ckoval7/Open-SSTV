@@ -23,11 +23,14 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Decode Audio and `open-sstv-decode --deep` now apply noise reduction
   to every image by default. Use `--deep --no-denoise` to decode pixels
   as in live reception. Live decoding is unchanged. Noise reduction is
-  tuned to keep colour and fine detail: in tests it kept 91 % of the
-  source's colour saturation, compared with 86 % at the strength that
-  removes the most noise. In Martin and Scottie modes it also realigns
-  a colour channel that is off by a fraction of a pixel or more, and
-  rebuilds a single colour of a line that a static crash ruined.
+  tuned to keep colour, texture and sharp edges rather than to remove the
+  most noise: it smooths brightness lightly, sharpens edges that stand
+  clear of the noise, and removes stray coloured specks. In tests it kept
+  92 % of the source's colour saturation, compared with 86 % at the
+  strength that removes the most noise. In Martin and Scottie modes it
+  also realigns a colour channel that is off by a fraction of a pixel or
+  more, and rebuilds a single colour of a line that a static crash
+  ruined.
 - **Automatic frequency correction (AFC) for SSB.** Signals up to about
   ±170 Hz off frequency decode as well as signals tuned exactly. Without
   AFC, even a 60 Hz error in either direction affects color and brightness.

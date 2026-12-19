@@ -9,9 +9,10 @@ removes noise before any value is clipped:
 
 1. Measure SNR across the image's own sync pulses. A VIS header can be
    10 dB stronger or weaker than the image that follows it.
-2. Demodulate with a lowpass chosen for denoising. It is wider than the
-   live decoder's (``demod_bandwidth_for_snr``) on good signals, because
-   the noise it admits is removed afterwards and the edges it keeps are not.
+2. Demodulate with the live decoder's lowpass (``demod_bandwidth_for_snr``).
+   A wider one keeps sharper edges but admits noise that only strong
+   smoothing removes (``_WIDE_BANDWIDTH``); with the light smoothing used
+   here, edges are sharpened afterwards instead.
 3. Read each channel scan as unclipped floats (the median frequency over
    the central 60 % of each pixel, in byte units). Clipping before
    averaging biases noisy pixels towards mid-grey.
@@ -22,15 +23,18 @@ removes noise before any value is clipped:
 5. Run non-local means on luma and colour-difference planes, with
    stronger smoothing for colour. Each row carries its own noise level,
    so lines hit by a static burst are rebuilt from cleaner neighbours.
-   The strength is lighter than the PSNR optimum, which washed out
-   colour and smeared fine detail.
-6. Give the colour planes back the strength smoothing took from them.
+   Luma is smoothed lightly, so texture is kept: the PSNR optimum
+   flattened it and washed out colour.
+6. Sharpen luma edges that stand clear of the noise, replace isolated
+   colour spots (FM clicks) with their neighbourhood's median, and give
+   the colour planes back the strength smoothing took from them.
 7. Convert to RGB and clip.
 
 On the exact line grid this raises PSNR against the source, compared
-with the live decoder's pixel path, by 6.7-9.4 dB from 0 to 20 dB SNR in
-Martin M1 and Scottie S1 and 3.5-6.7 dB in PD 120 and Robot 36, and by
-3.4-4.3 dB at -5 dB (``scripts/weak_signal_bench.py`` noise model).
+with the live decoder's pixel path, by 3-6 dB from 0 to 20 dB SNR and
+2-3.4 dB at -5 dB (Martin M1, Scottie S1, PD 120, Robot 36), keeping
+texture that stronger smoothing (up to 3 dB more) would flatten
+(``scripts/weak_signal_bench.py`` noise model).
 """
 from __future__ import annotations
 
@@ -55,6 +59,7 @@ from open_sstv.core.demod import (
     SSTV_WHITE_HZ,
     _luma_pixel_ms,
     baseband_frequency,
+    demod_bandwidth_for_snr,
 )
 from open_sstv.core.dsp_utils import sstv_bandpass
 from open_sstv.core.sync_detect import _measure_sync_tone
@@ -74,6 +79,11 @@ _BW_LONG_HZ: tuple[float, ...] = (500.0, 500.0, 700.0, 900.0, 1200.0, 1350.0, 15
 _BW_SHORT_HZ: tuple[float, ...] = (500.0, 600.0, 850.0, 1200.0, 1500.0, 1800.0, 1900.0)
 _LONG_PIXEL_MS = 0.46
 _SHORT_PIXEL_MS = 0.23
+#: Demodulate wider than the live decoder (the table above), counting on
+#: strong smoothing to clear the extra noise. Off: the live decoder's
+#: cutoff, which suits the light smoothing that keeps texture (+1 to 5 dB
+#: PSNR over the wide cutoff at ``_LUMA_FLOOR`` 0).
+_WIDE_BANDWIDTH = False
 
 #: Share of each pixel window read by the median, centred (as ``sample_pixels``).
 _PIXEL_SHARE = 0.6
@@ -90,8 +100,33 @@ _CLAMP = 64.0
 #: restore below).
 _SEARCH = 5
 _PATCH = 1
-_LUMA_H = 0.5
+_LUMA_H = 0.65
 _CHROMA_H = 0.7
+#: Share of the expected patch distance (from noise alone) that counts as
+#: a perfect match. At 1 every patch within the noise is averaged in at
+#: full weight, whatever h is, which flattened fine texture (snow, fur,
+#: grain) into a plastic look. Luma takes 0: weight falls from the first
+#: difference, and h alone sets how far.
+_LUMA_FLOOR = 0.0
+_CHROMA_FLOOR = 1.0
+#: Isolated colour spots left after smoothing: colour more than this many
+#: times the row's colour noise from its 5x5 median is replaced by the
+#: median (0 turns it off). An FM click in a colour scan leaves a
+#: saturated spot that no similar patch averages away.
+_DESPOT = 2.0
+#: Luma sharpening after smoothing: a horizontal unsharp mask (amount
+#: ``_UNSHARP``, Gaussian sigma ``_UNSHARP_SIGMA`` px) against the
+#: demodulator's lowpass, which softens edges along each line. Applied in
+#: full only at edges over twice the noise left after smoothing, ramping in
+#: from ``_UNSHARP_GATE`` times it, so flat areas and fine texture keep
+#: their noise as it is. Ungated, it sharpened the noise and lost on PSNR
+#: and edge fidelity alike; gated, edge fidelity on synthetic signals rose
+#: from 0.281 to 0.300 for 0.45 dB of PSNR.
+_UNSHARP = 1.0
+_UNSHARP_SIGMA = 1.0
+_UNSHARP_GATE = 1.0
+_UNSHARP_FULL_DB = 20.0
+_UNSHARP_NONE_DB = 30.0
 #: Half-height chroma (PD, Robot 36) is searched further vertically.
 _HALF_CHROMA_SEARCH = 7
 
@@ -178,6 +213,8 @@ def image_snr(
 
 def restore_bandwidth(snr_db: float, spec: ModeSpec) -> float:
     """Return the demodulator lowpass in Hz for ``restore_image`` at ``snr_db``."""
+    if not _WIDE_BANDWIDTH:
+        return float(demod_bandwidth_for_snr(snr_db, spec))
     long_hz = float(np.interp(snr_db, _BW_SNR_DB, _BW_LONG_HZ))
     short_hz = float(np.interp(snr_db, _BW_SNR_DB, _BW_SHORT_HZ))
     t = (_luma_pixel_ms(spec) - _SHORT_PIXEL_MS) / (_LONG_PIXEL_MS - _SHORT_PIXEL_MS)
@@ -299,6 +336,7 @@ def _nlm(
     *,
     search: int | tuple[int, int] = _SEARCH,
     guide: NDArray | None = None,
+    floor: float = 1.0,
 ) -> NDArray | None:
     """Non-local means over planes ``x`` (rows, cols, channels).
 
@@ -326,7 +364,7 @@ def _nlm(
             dist = _box(((g - pg[win]) ** 2).sum(axis=-1), _PATCH) / g.shape[-1]
             vq = pv[win]
             expected = var_patch + _box(vq, _PATCH)
-            w = np.exp(-np.maximum(dist - expected, 0.0) / (h * h * expected / 2.0)) / vq
+            w = np.exp(-np.maximum(dist - floor * expected, 0.0) / (h * h * expected / 2.0)) / vq
             num += w[..., None] * px[win]
             den += w
     return num / den[..., None]
@@ -422,7 +460,7 @@ def _repair_scans(x: NDArray) -> tuple[NDArray, NDArray]:
 
 
 def _denoise_rgb(planes: NDArray, cancelled: Cancel, vertical: bool = False,
-                 rebuilt: NDArray | None = None) -> NDArray | None:
+                 rebuilt: NDArray | None = None, sharpen: float = 0.0) -> NDArray | None:
     """Denoise R, G, B planes in a luma / colour-difference basis.
 
     ``rebuilt`` marks rows with a scan ``_repair_scans`` rebuilt: an
@@ -436,15 +474,58 @@ def _denoise_rgb(planes: NDArray, cancelled: Cancel, vertical: bool = False,
     if rebuilt is not None and rebuilt.any():
         s_luma = np.where(rebuilt, s_luma * _SCAN_DISTRUST, s_luma)
         s_chroma = np.where(rebuilt, s_chroma * _SCAN_DISTRUST, s_chroma)
-    y = _nlm(luma, s_luma, _LUMA_H, cancelled)
+    y = _nlm(luma, s_luma, _LUMA_H, cancelled, floor=_LUMA_FLOOR)
     # Compare colour patches on luma too, scaled to the colour noise level.
     scale = float(np.median(s_chroma) / np.median(s_luma))
     guide = np.concatenate([luma * scale, chroma], axis=-1)
-    c = _nlm(chroma, s_chroma, _CHROMA_H, cancelled, guide=guide)
+    c = _nlm(chroma, s_chroma, _CHROMA_H, cancelled, guide=guide, floor=_CHROMA_FLOOR)
     if y is None or c is None:
         return None
+    y = _sharpen(luma, y, sharpen)
+    c = _despot(c, s_chroma)
     c = _restore_saturation(chroma, c, s_chroma, _SAT_RGB)
     return np.asarray(np.concatenate([y, c], axis=-1) @ _OPPONENT)
+
+
+def _sharpen_amount(snr_db: float) -> float:
+    """``_UNSHARP`` up to ``_UNSHARP_FULL_DB``, falling to 0 at
+    ``_UNSHARP_NONE_DB``: a near-noiseless signal has little blur to undo,
+    and sharpening it only overshoots (-8 dB PSNR on a clean Martin M1)."""
+    t = (_UNSHARP_NONE_DB - snr_db) / (_UNSHARP_NONE_DB - _UNSHARP_FULL_DB)
+    return _UNSHARP * float(np.clip(t, 0.0, 1.0))
+
+
+def _sharpen(raw: NDArray, smooth: NDArray, amount: float) -> NDArray:
+    """Sharpen denoised luma ``smooth`` (rows, cols, 1) at its edges; the
+    noisy ``raw`` gives the noise level smoothing left behind."""
+    out = smooth
+    if amount > 0:
+        blur = ndimage.gaussian_filter1d(out, _UNSHARP_SIGMA, axis=1, mode="nearest")
+        detail = out - blur
+        if _UNSHARP_GATE > 0:
+            # Only at edges well above the noise left after smoothing.
+            noise = 1.4826 * float(np.median(np.abs(raw - smooth))) + 1e-6
+            step = np.abs(ndimage.sobel(blur[..., 0], axis=1))[..., None] / 4.0
+            gate = np.clip((step - _UNSHARP_GATE * noise) / (_UNSHARP_GATE * noise), 0.0, 1.0)
+            detail = detail * gate
+        out = out + amount * detail
+    return out
+
+
+def _despot(c: NDArray, sigma: NDArray) -> NDArray:
+    """Replace isolated colour spots with their neighbourhood's median.
+
+    ``c`` holds colour-difference planes ``(rows, cols, k)`` around 0 and
+    ``sigma`` each row's colour noise. Smoothing cannot average away a
+    spot with no similar patch nearby (an FM click in a colour scan), and
+    a saturated spot reads as picture content.
+    """
+    if _DESPOT <= 0:
+        return c
+    med = ndimage.median_filter(c, size=(5, 5, 1), mode="nearest")
+    dev = np.sqrt(((c - med) ** 2).sum(-1))
+    spot = dev > _DESPOT * sigma[:, None] * np.sqrt(c.shape[-1])
+    return np.where(spot[..., None], med, c)
 
 
 def _restore_saturation(noisy: NDArray, clean: NDArray, sigma: NDArray,
@@ -472,16 +553,19 @@ def _restore_saturation(noisy: NDArray, clean: NDArray, sigma: NDArray,
 
 def _denoise_ycc(
     y: NDArray, cr: NDArray, cb: NDArray, cancelled: Cancel, vertical: bool = False,
-    centre: float = 128.0,
+    centre: float = 128.0, sharpen: float = 0.0,
 ) -> tuple[NDArray, NDArray, NDArray] | None:
     """Denoise a full-height luma plane and half-height Cr, Cb planes
     (colour differences around ``centre``)."""
-    yd = _nlm(y[..., None], _row_sigma(y[..., None], vertical), _LUMA_H, cancelled)
+    yd = _nlm(y[..., None], _row_sigma(y[..., None], vertical), _LUMA_H, cancelled,
+              floor=_LUMA_FLOOR)
     c = np.stack([cr, cb], axis=-1)
     s_c = _row_sigma(c, vertical)
-    cd = _nlm(c, s_c, _CHROMA_H, cancelled, search=_HALF_CHROMA_SEARCH)
+    cd = _nlm(c, s_c, _CHROMA_H, cancelled, search=_HALF_CHROMA_SEARCH, floor=_CHROMA_FLOOR)
     if yd is None or cd is None:
         return None
+    yd = _sharpen(y[..., None], yd, sharpen)
+    cd = centre + _despot(cd - centre, s_c)
     cd = centre + _restore_saturation(c - centre, cd - centre, s_c, _SAT_YCC)
     return yd[..., 0], cd[..., 0], cd[..., 1]
 
@@ -586,7 +670,7 @@ def restore_image(
         if row_check and _SCAN_REPAIR:
             stacked, bad = _repair_scans(stacked)
             rebuilt = bad.any(axis=1)
-        rgb = _denoise_rgb(stacked, cancelled, row_check, rebuilt)
+        rgb = _denoise_rgb(stacked, cancelled, row_check, rebuilt, _sharpen_amount(snr))
     else:
         if family == "pd":
             y0, cr, cb, y1 = planes
@@ -601,7 +685,7 @@ def restore_image(
         if cb.shape[0] < cr.shape[0]:  # odd line count: last Cr row has no Cb partner
             fill = cb[-1:] if cb.shape[0] else np.full_like(cr[:1], centre)
             cb = np.concatenate([cb, fill])
-        ycc = _denoise_ycc(y, cr, cb, cancelled, row_check, centre)
+        ycc = _denoise_ycc(y, cr, cb, cancelled, row_check, centre, _sharpen_amount(snr))
         if ycc is None:
             return None
         yd, crd, cbd = ycc
