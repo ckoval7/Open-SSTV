@@ -55,6 +55,12 @@ MODE_WEIGHTS = {
     "robot_36": 4, "martin_m1": 5, "martin_m2": 4, "scottie_s1": 5, "scottie_s2": 3,
     "scottie_dx": 1, "pd_50": 1, "pd_90": 2, "pd_120": 2, "pd_160": 1, "pd_180": 1,
 }
+#: ``--profile rgb_weak``: the weak Martin and Scottie pictures TextNet
+#: read worst on air (a Martin M2 at -9 dB read KA0RG as KA0RC).
+PROFILES = {
+    "rgb_weak": {"modes": {"martin_m1": 1, "martin_m2": 1, "scottie_s1": 1, "scottie_s2": 1},
+                 "snr": (-8.0, 6.0)},
+}
 _HF_ALIAS = {"robot_36": "Robot36", "martin_m1": "MartinM1", "martin_m2": "MartinM2",
              "scottie_s1": "ScottieS1", "scottie_s2": "ScottieS2"}
 
@@ -63,9 +69,12 @@ _HF_ALIAS = {"robot_36": "Robot36", "martin_m1": "MartinM1", "martin_m2": "Marti
 # Channel
 # --------------------------------------------------------------------------
 
-def random_channel(rng: random.Random, duration_s: float) -> ChannelConfig:
+def random_channel(rng: random.Random, duration_s: float,
+                   snr_range: tuple[float, float] | None = None) -> ChannelConfig:
     """A channel drawn from wide ranges; named presets are only anchors."""
     snr = rng.uniform(-6.0, 22.0) if rng.random() < 0.85 else rng.uniform(22.0, 35.0)
+    if snr_range is not None:
+        snr = rng.uniform(*snr_range)
     # Multipath: none, one fading path, or Watterson two-path.
     kind = rng.choices(["flat", "one", "two", "flutter"], weights=[2, 2, 5, 1])[0]
     if kind == "flat":
@@ -228,13 +237,17 @@ def line_dominant_delay(taps, n: int, ch_seed: int, starts: np.ndarray, span: fl
     return d[np.argmax(pw.sum(-1), axis=0)]
 
 
-def make_sample(seed: int, *, with_text: bool = True) -> dict:
+def make_sample(seed: int, *, with_text: bool = True, profile: str | None = None) -> dict:
     rng = random.Random(seed)
-    mode = rng.choices(list(MODE_WEIGHTS), weights=list(MODE_WEIGHTS.values()))[0]
+    prof = PROFILES[profile] if profile else {}
+    weights = prof.get("modes", MODE_WEIGHTS)
+    mode = rng.choices(list(weights), weights=list(weights.values()))[0]
     m = hfsstv.get_mode(mode)
     size = m.size
     img, content_has_text = base_image(size, rng)
-    items = render_text(img, rng, min_px=max(8, size[1] // 30), max_px=size[1] // 4) if with_text else []
+    n_text = rng.choice([1, 2, 3, 4]) if prof else None
+    items = (render_text(img, rng, n=n_text, min_px=max(8, size[1] // 30), max_px=size[1] // 4)
+             if with_text else [])
     clean = np.asarray(img.convert("RGB"))
 
     x, encoder, skew = _encode(img, mode, rng)
@@ -250,7 +263,7 @@ def make_sample(seed: int, *, with_text: bool = True) -> dict:
     # FFT-friendly length: the Hilbert transforms dominate the cost otherwise.
     tx = np.concatenate([tx, np.zeros(next_fast_len(tx.size) - tx.size)])
     sig_pow = active_power(x, GEN_FS)
-    cfg = random_channel(rng, tx.size / GEN_FS)
+    cfg = random_channel(rng, tx.size / GEN_FS, prof.get("snr"))
     ch_seed = rng.randrange(2**31)
     rx = apply_channel(tx, GEN_FS, cfg, seed=ch_seed, signal_power=sig_pow)
 

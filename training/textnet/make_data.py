@@ -11,6 +11,7 @@ per seed:
   shift and NCC of the alignment, the rows covered, mode and SNR.
 
     python -m training.textnet.make_data OUT --start 40000000 --count 20000 [--jobs 22] [--fast]
+        [--profile rgb_weak]
 
 ``--fast`` decodes with VIS, the tracker and one restore (deep search only
 when there is no VIS), about 2.5 times quicker; the validation set uses
@@ -80,13 +81,13 @@ def _fast(x: np.ndarray, fs: int, mode: str) -> np.ndarray | None:
     return restore_image(x, fs, spec, list(starts), vis.offset_hz, vis.snr_db, steer=True)
 
 
-def _gen(args: tuple[int, str, bool]) -> tuple[int, float, bool]:
+def _gen(args: tuple[int, str, bool, str | None]) -> tuple[int, float, bool]:
     from open_sstv.core.deep_search import deep_search
     from training.datagen.sample import make_sample
 
-    seed, out, fast = args
+    seed, out, fast, profile = args
     t = time.time()
-    d = make_sample(seed)
+    d = make_sample(seed, profile=profile)
     x = np.clip(d["rx"] * 32767.0, -32768, 32767).astype(np.int16).astype(np.float64) / 32768.0
     meta = d["meta"]
     dec = _fast(x, d["fs"], meta["mode"]) if fast else None
@@ -116,13 +117,15 @@ def main() -> None:
     ap.add_argument("--count", type=int, default=1000)
     ap.add_argument("--jobs", type=int, default=22)
     ap.add_argument("--fast", action="store_true", help="VIS + tracker + one restore; deep search as fallback")
+    ap.add_argument("--profile", choices=["rgb_weak"],
+                    help="a narrower draw (``datagen.sample.PROFILES``)")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     seeds = [s for s in range(a.start, a.start + a.count) if not (out / f"{s}.json").exists()]
     t0, n_ok = time.time(), 0
     with ProcessPoolExecutor(a.jobs) as ex:
-        for i, (_, _, ok) in enumerate(ex.map(_gen, [(s, str(out), a.fast) for s in seeds], chunksize=4), 1):
+        for i, (_, _, ok) in enumerate(ex.map(_gen, [(s, str(out), a.fast, a.profile) for s in seeds], chunksize=4), 1):
             n_ok += ok
             if i % 200 == 0 or i == len(seeds):
                 print(f"{i}/{len(seeds)}: {i / (time.time() - t0):.2f}/s, {n_ok} decoded", flush=True)
