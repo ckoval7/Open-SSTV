@@ -1,7 +1,7 @@
 """Score TextNet on the hold-outs: the callsign-card corpus and the meme_sources captions.
 
-    python -m training.textnet.eval_real decode [--jobs 16]     # card WAVs -> PNGs (once)
-    python -m training.textnet.eval_real score [--det D.npz] [--rec R.npz] [--json OUT]
+    python -m training.textnet.eval_real decode [--jobs 4]      # card WAVs -> PNGs (once)
+    python -m training.textnet.eval_real score [--det D.npz] [--rec R.npz] [--json OUT] [--cpu]
 
 Two readings per labelled line:
 
@@ -162,17 +162,22 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("decode")
-    p.add_argument("--jobs", type=int, default=16)
+    p.add_argument("--jobs", type=int, default=4)
     p.add_argument("--no-steer", action="store_true", help="decode without LineNet (critic study)")
     p = sub.add_parser("score")
     p.add_argument("--det", default=str(rt.WEIGHTS_DIR / tn.DET_FILE))
     p.add_argument("--rec", default=",".join(str(rt.WEIGHTS_DIR / f) for f in tn.REC_FILES),
                    help="one recognizer, or a comma list to average")
     p.add_argument("--json")
+    p.add_argument("--cpu", action="store_true", help="NumPy forward passes (default: the GPU)")
     a = ap.parse_args()
     if a.cmd == "decode":
         decode(a.jobs, not a.no_steer)
         return
+    if not a.cpu:
+        from training.textnet import gpu  # noqa: PLC0415
+
+        gpu.install()
     summary, rows = score(rt.load(a.det), tuple(rt.load(f) for f in a.rec.split(",")))
     print(json.dumps(summary, indent=1))
     if a.json:
