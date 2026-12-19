@@ -44,6 +44,7 @@ def install(device: str = "cuda") -> torch.device:
     def recognize_logits(w: rt.Weights, crop: np.ndarray) -> np.ndarray:
         t = _t(w, dev)
         relu, mp = F.relu, F.max_pool2d
+        crop = tn.fit_crop(crop, w["c1.weight"].shape[1])
         x = torch.from_numpy(np.ascontiguousarray(crop))[None].to(dev)
         x = mp(relu(_conv(t, "c1", x, padding=1)), 2)
         x = mp(relu(_conv(t, "c2", x, padding=1)), 2)

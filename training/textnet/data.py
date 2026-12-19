@@ -2,7 +2,9 @@
 
 ``patches(dirs)`` cuts each labelled line out of its decoded picture with
 a margin, so training can jitter the box without reopening the PNG. The
-result is cached next to the data (``rec_cache.npz``).
+result is cached next to the data (``rec_cache.npz``). Where ``make_data
+--audio`` wrote the audio planes (``<seed>.aud.npz``), each patch has its
+own in ``audio`` (``AudioPlanes.to_bytes`` form, else ``None``).
 """
 from __future__ import annotations
 
@@ -27,14 +29,16 @@ def _samples(d: Path):
 
 
 def _extract(d: Path) -> dict:
-    texts, patches, boxes, snr, seeds = [], [], [], [], []
+    texts, patches, boxes, snr, seeds, audio = [], [], [], [], [], []
     for stem, info in _samples(d):
-        items = [t for t in info["text"] if tn.label_ok(t["text"]) and t["text"].strip()]
+        items = [(k, t) for k, t in enumerate(info["text"]) if tn.label_ok(t["text"]) and t["text"].strip()]
         if not items:
             continue
         img = np.asarray(Image.open(d / f"{stem}.png").convert("RGB"))
+        aud_path = d / f"{stem}.aud.npz"
+        aud = np.load(aud_path) if aud_path.exists() else None
         top, bottom = info["rows"]
-        for t in items:
+        for k, t in items:
             x0, y0, x1, y1 = t["box"]
             if y0 < top or y1 > bottom or y1 - y0 < 4 or x1 - x0 < 4:
                 continue
@@ -46,19 +50,22 @@ def _extract(d: Path) -> dict:
             texts.append(t["text"])
             snr.append(info["snr_db"])
             seeds.append(int(stem))
-    return {"texts": texts, "patches": patches, "boxes": boxes, "snr": snr, "seeds": seeds}
+            # Kept quantised (``AudioPlanes.to_bytes``): a quarter of the memory.
+            audio.append(None if aud is None else
+                         {"hi": aud[f"hi{k}"], "lo": aud[f"lo{k}"], "ycc": aud["ycc"]})
+    return {"texts": texts, "patches": patches, "boxes": boxes, "snr": snr, "seeds": seeds, "audio": audio}
 
 
 def patches(dirs: list[str | Path]) -> dict:
     """Every labelled line in ``dirs``: ``texts``, ``patches`` (uint8), ``boxes`` (in the patch), ``snr``."""
-    out: dict = {"texts": [], "patches": [], "boxes": [], "snr": [], "seeds": []}
+    out: dict = {"texts": [], "patches": [], "boxes": [], "snr": [], "seeds": [], "audio": []}
     for d in (Path(x).expanduser() for x in dirs):
         cache = d / "rec_cache.npz"
         n_json = len(list(d.glob("*.json")))
         part = None
         if cache.exists():
             z = np.load(cache, allow_pickle=True)
-            if int(z["n_json"]) == n_json:
+            if int(z["n_json"]) == n_json and "audio" in z["part"].item():
                 part = z["part"].item()
         if part is None:
             part = _extract(d)
@@ -68,8 +75,8 @@ def patches(dirs: list[str | Path]) -> dict:
     return out
 
 
-def jitter_crop(patch: np.ndarray, box, rng: np.random.Generator | None) -> np.ndarray:
-    """``tn.crop_line`` of ``box`` in ``patch``, with the box moved and resized at random."""
+def jitter_crop(patch: np.ndarray, box, rng: np.random.Generator | None, audio=None) -> np.ndarray:
+    """``tn.crop_line`` of ``box`` in ``patch`` (and its ``audio``), with the box moved and resized at random."""
     x0, y0, x1, y1 = box
     if rng is not None:
         h = y1 - y0
@@ -82,4 +89,4 @@ def jitter_crop(patch: np.ndarray, box, rng: np.random.Generator | None) -> np.n
             cx = (x0 + x1) / 2
             x0, x1 = cx - (cx - x0) * s, cx + (x1 - cx) * s
     box = (int(round(x0)), int(round(y0)), int(round(max(x1, x0 + 4))), int(round(max(y1, y0 + 4))))
-    return tn.crop_line(patch, box)
+    return tn.crop_line(patch, box, audio)

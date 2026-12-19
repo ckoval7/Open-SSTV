@@ -1,6 +1,6 @@
 """Score TextNet on the hold-outs: the callsign-card corpus and the meme_sources captions.
 
-    python -m training.textnet.eval_real decode [--jobs 4]      # card WAVs -> PNGs (once)
+    python -m training.textnet.eval_real decode [--jobs 4] [--audio]  # card WAVs -> PNGs (once)
     python -m training.textnet.eval_real score [--det D.npz] [--rec R.npz] [--json OUT] [--cpu]
 
 Two readings per labelled line:
@@ -13,6 +13,10 @@ Two readings per labelled line:
 Text is compared after ``callsign.normalize`` and dropping characters
 outside the recognizer's set (``!``, ``?``, ``$`` in a few captions).
 Uncertain meme labels are only used for matching, never scored.
+
+``decode --audio`` also writes each card's audio planes
+(``ml.audio_planes``, ``<id>.aud.npz``); ``score`` passes them to the
+reader when they are there. The memes are pictures only.
 """
 from __future__ import annotations
 
@@ -34,25 +38,32 @@ DECODED = CARD / "decoded"
 MEME = DATA / "meme_sources"
 
 
-def _decode(args: tuple[str, str, bool]) -> str:
+def _aud_path(png: Path | str) -> Path:
+    return Path(str(png)[: -len(".png")] + ".aud.npz")
+
+
+def _decode(args: tuple[str, str, bool, bool]) -> str:
     from open_sstv.core.deep_search import deep_search
     from training.common import read_wav
 
-    wav, out, steer = args
+    wav, out, steer, audio = args
     x, fs = read_wav(wav)
-    imgs = deep_search(x, fs, denoise=True, steer=steer)
+    imgs = deep_search(x, fs, denoise=True, steer=steer, audio_planes=audio)
     if imgs:
-        img = max(imgs, key=lambda r: (r.complete, r.lines)).image
-        Image.fromarray(np.asarray(img)[..., :3]).save(out)
+        best = max(imgs, key=lambda r: (r.complete, r.lines))
+        Image.fromarray(np.asarray(best.image)[..., :3]).save(out)
+        if audio and best.audio is not None:
+            np.savez_compressed(_aud_path(out), **best.audio.to_bytes())
     return out
 
 
-def decode(jobs: int, steer: bool = True) -> None:
+def decode(jobs: int, steer: bool = True, audio: bool = False) -> None:
     m = json.loads((CARD / "manifest.json").read_text())
     out = DECODED if steer else CARD / "decoded_nosteer"
     out.mkdir(exist_ok=True)
-    todo = [(str(CARD / e["wav"]), str(out / (e["id"].replace("/", "__") + ".png")), steer) for e in m["entries"]]
-    todo = [t for t in todo if not Path(t[1]).exists()]
+    todo = [(str(CARD / e["wav"]), str(out / (e["id"].replace("/", "__") + ".png")), steer, audio)
+            for e in m["entries"]]
+    todo = [t for t in todo if not Path(t[1]).exists() or (audio and not _aud_path(t[1]).exists())]
     with ProcessPoolExecutor(jobs) as ex:
         for i, _ in enumerate(ex.map(_decode, todo), 1):
             if i % 25 == 0:
@@ -102,7 +113,12 @@ def score(det: rt.Weights, rec: tuple[rt.Weights, ...]) -> tuple[dict, list]:
         if not it["path"].exists():
             continue
         rgb = np.asarray(Image.open(it["path"]).convert("RGB"))
-        reads = tn.read_text(rgb, (det, rec))
+        audio = None
+        if _aud_path(it["path"]).exists():
+            from open_sstv.ml.audio_planes import AudioPlanes
+
+            audio = AudioPlanes.from_bytes(np.load(_aud_path(it["path"])))
+        reads = tn.read_text(rgb, (det, rec), audio=audio)
         used = set()
         for lab in it["labels"]:
             best = max(range(len(reads)), key=lambda k: _iou(reads[k].box, lab["box"]), default=None)
@@ -112,7 +128,7 @@ def score(det: rt.Weights, rec: tuple[rt.Weights, ...]) -> tuple[dict, list]:
                 used.add(best)
             if not lab["certain"]:
                 continue
-            r = tn.read_line(rgb, tuple(lab["box"]), rec)
+            r = tn.read_line(rgb, tuple(lab["box"]), rec, audio=audio)
             rows.append({"set": it["set"], "preset": it["preset"], "want": _clean(lab["text"]),
                          "rec": _clean(r.text if r else ""), "e2e": _clean(e2e),
                          "e2e_conf": round(conf, 4)})
@@ -164,6 +180,7 @@ def main() -> None:
     p = sub.add_parser("decode")
     p.add_argument("--jobs", type=int, default=4)
     p.add_argument("--no-steer", action="store_true", help="decode without LineNet (critic study)")
+    p.add_argument("--audio", action="store_true", help="also write the audio planes")
     p = sub.add_parser("score")
     p.add_argument("--det", default=str(rt.WEIGHTS_DIR / tn.DET_FILE))
     p.add_argument("--rec", default=",".join(str(rt.WEIGHTS_DIR / f) for f in tn.REC_FILES),
@@ -172,7 +189,7 @@ def main() -> None:
     p.add_argument("--cpu", action="store_true", help="NumPy forward passes (default: the GPU)")
     a = ap.parse_args()
     if a.cmd == "decode":
-        decode(a.jobs, not a.no_steer)
+        decode(a.jobs, not a.no_steer, a.audio)
         return
     if not a.cpu:
         from training.textnet import gpu  # noqa: PLC0415

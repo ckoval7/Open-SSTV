@@ -27,9 +27,9 @@ class ConvBN(nn.Module):
 
 
 class Recognizer(nn.Module):
-    def __init__(self, width: int = 192) -> None:
+    def __init__(self, width: int = 192, n_in: int = 4) -> None:
         super().__init__()
-        self.c1 = ConvBN(4, 32)
+        self.c1 = ConvBN(n_in, 32)
         self.c2 = ConvBN(32, 64)
         self.c3 = ConvBN(64, 96)
         self.c4 = ConvBN(96, 96)
@@ -40,7 +40,7 @@ class Recognizer(nn.Module):
         self.out = nn.Linear(width, tn.N_CLASSES)
 
     def forward(self, x):
-        """``x (B, 4, 32, W)`` to log-probabilities ``(B, W/4, classes)``."""
+        """``x (B, n_in, 32, W)`` to log-probabilities ``(B, W/4, classes)``."""
         r, mp = torch.relu, nn.functional.max_pool2d
         x = mp(r(self.c1(x)), 2)
         x = mp(r(self.c2(x)), 2)
@@ -107,7 +107,7 @@ def parity(model: nn.Module, path, seed: int = 0) -> float:
     model = model.eval().cpu()
     with torch.no_grad():
         if isinstance(model, Recognizer):
-            x = (g.random((4, tn.CROP_H, 96)) - 0.5).astype(np.float32)
+            x = (g.random((model.c1.conv.in_channels, tn.CROP_H, 96)) - 0.5).astype(np.float32)
             got = tn.recognize_logits(w, x)
             want = model(torch.from_numpy(x)[None])[0].numpy()
         else:
@@ -115,3 +115,13 @@ def parity(model: nn.Module, path, seed: int = 0) -> float:
             got = tn.detect_map(w, rgb)
             want = torch.sigmoid(model(torch.from_numpy(tn._planes(rgb))[None]))[0].numpy()
     return float(np.abs(got - want).max())
+
+
+def widen_input(state: dict, n_in: int) -> dict:
+    """Recognizer weights ``state`` for ``n_in`` input channels: the new
+    channels start at zero weight, so the model starts as it was."""
+    w = state["c1.conv.weight"]
+    if w.shape[1] >= n_in:
+        return state
+    pad = torch.zeros(w.shape[0], n_in - w.shape[1], *w.shape[2:], dtype=w.dtype, device=w.device)
+    return {**state, "c1.conv.weight": torch.cat([w, pad], 1)}

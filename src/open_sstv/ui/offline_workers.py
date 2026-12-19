@@ -90,14 +90,18 @@ class OfflineDecodeWorker(QObject):
     #: this to its ``quit`` slot for one-shot cleanup.
     finished = Signal()
 
-    def __init__(self, path: str = "", *, steer: bool = False) -> None:
+    def __init__(self, path: str = "", *, steer: bool = False, read_text: bool = False) -> None:
         """*path* may be empty for unit tests that drive ``decode`` directly.
 
-        ``steer`` lets LineNet adjust line timing (``deep_search``).
+        ``steer`` lets LineNet adjust line timing (``deep_search``). With
+        ``read_text``, and a text model that reads audio, each image keeps
+        the audio behind its pixels for the text reader (in its PIL
+        ``info``, ``text_reading.AUDIO_INFO_KEY``).
         """
         super().__init__()
         self._path = path
         self._steer = steer
+        self._read_text = read_text
 
     @Slot()
     def run(self) -> None:
@@ -146,11 +150,20 @@ class OfflineDecodeWorker(QObject):
             self.error.emit("Audio file is empty.")
             return
 
-        found = deep_search(samples, fs, steer=self._steer)
+        planes = False
+        if self._read_text:
+            from open_sstv.ml.textnet import wants_audio  # noqa: PLC0415
+
+            planes = wants_audio()
+        found = deep_search(samples, fs, steer=self._steer, audio_planes=planes)
         if not found:
             self.error.emit("No SSTV image found in file.")
             return
         for result in found:
+            if result.audio is not None:
+                from open_sstv.ml.text_reading import AUDIO_INFO_KEY  # noqa: PLC0415
+
+                result.image.info[AUDIO_INFO_KEY] = result.audio
             self.image_complete.emit(result.image, result.mode, result.vis_code)
             if result.station_ids:
                 self.station_ids.emit(list(result.station_ids))

@@ -22,6 +22,9 @@ from open_sstv.core import callsign
 from open_sstv.core.station_id import StationId, callsigns
 from open_sstv.ml.textnet import TextRead, read_text
 
+#: Where a decoded PIL image carries its ``AudioPlanes`` (``Image.info``).
+AUDIO_INFO_KEY = "open_sstv.audio_planes"
+
 
 @dataclass(frozen=True, slots=True)
 class PictureText:
@@ -80,6 +83,9 @@ def read_picture_text(image: object,
 
     ``station_ids`` are the IDs read after the picture; all their calls,
     trusted or not, are hints (TextNet only takes one the pixels support).
+    A picture decoded from audio here can carry the audio behind its
+    pixels (``ml.audio_planes``) in its PIL ``info`` under
+    ``AUDIO_INFO_KEY``; a recognizer trained on them reads them too.
     Returns ``None`` when the TextNet weights are not installed.
     """
     from open_sstv.ml.textnet import load_weights  # noqa: PLC0415
@@ -89,7 +95,9 @@ def read_picture_text(image: object,
         return None
     rgb = np.asarray(image.convert("RGB") if hasattr(image, "convert") else image)  # type: ignore[union-attr]
     hints: Sequence[str] = callsigns(list(station_ids), trusted_only=False)
-    return PictureText(tuple(read_text(rgb, weights, known_calls=hints)))
+    info = getattr(image, "info", None)
+    audio = info.get(AUDIO_INFO_KEY) if isinstance(info, dict) else None
+    return PictureText(tuple(read_text(rgb, weights, known_calls=hints, audio=audio)))
 
 
-__all__ = ["PictureText", "read_picture_text"]
+__all__ = ["AUDIO_INFO_KEY", "PictureText", "read_picture_text"]

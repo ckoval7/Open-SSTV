@@ -14,15 +14,18 @@ from torch.utils.data import DataLoader, Dataset, Sampler
 
 from open_sstv.core import callsign
 from open_sstv.ml import textnet as tn
+from open_sstv.ml.audio_planes import AudioPlanes
 from training.textnet import data, synth
-from training.textnet.model import Recognizer, export, parity
+from training.textnet.model import Recognizer, export, parity, widen_input
 
 
 class Lines(Dataset):
     """Real lines first, then ``n_synth`` synthetic ones (``synth.synth_line``), new each epoch."""
 
-    def __init__(self, d: dict, train: bool, n_synth: int = 0) -> None:
+    def __init__(self, d: dict, train: bool, n_synth: int = 0, n_in: int = 4,
+                 drop_audio: float = 0.0) -> None:
         self.d, self.train, self.n_synth = d, train, n_synth
+        self.n_in, self.drop_audio = n_in, drop_audio
         self.n_real = len(d["texts"])
 
     def __len__(self) -> int:
@@ -30,11 +33,16 @@ class Lines(Dataset):
 
     def __getitem__(self, i):
         rng = np.random.default_rng() if self.train else None
+        audio = None
         if i >= self.n_real:
             patch, box, text = synth.synth_line(random.Random())
         else:
             patch, box, text = self.d["patches"][i], self.d["boxes"][i], self.d["texts"][i]
-        x = data.jitter_crop(patch, box, rng)
+            if self.n_in > 4 and self.d["audio"][i] is not None:
+                audio = AudioPlanes.from_bytes(self.d["audio"][i])
+        if audio is not None and self.train and rng.random() < self.drop_audio:
+            audio = None  # so the model still reads pictures that come without audio
+        x = tn.fit_crop(data.jitter_crop(patch, box, rng, audio), self.n_in)
         return torch.from_numpy(x), torch.tensor(tn.encode_label(text), dtype=torch.long), i
 
 
@@ -132,6 +140,8 @@ def main() -> None:
     ap.add_argument("--synth", type=int, default=0, help="synthetic lines per epoch")
     ap.add_argument("--init", help="start from these torch weights (.pt)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--audio", action="store_true", help="audio planes as extra input (``ml.audio_planes``)")
+    ap.add_argument("--drop-audio", type=float, default=0.2, help="share of audio lines trained without it")
     a = ap.parse_args()
     torch.manual_seed(a.seed)
     np.random.seed(a.seed)
@@ -139,12 +149,13 @@ def main() -> None:
     va = data.patches(a.val.split(","))
     print(f"train {len(tr['texts'])} lines, val {len(va['texts'])}", flush=True)
     dev = "cuda"
-    model = Recognizer().to(dev)
+    n_in = tn.REC_IN_AUDIO if a.audio else 4
+    model = Recognizer(n_in=n_in).to(dev)
     if a.init:
-        model.load_state_dict(torch.load(a.init))
-    tl = DataLoader(Lines(tr, True, a.synth), batch_sampler=ByWidth(tr, a.batch, True, a.synth), collate_fn=collate,
+        model.load_state_dict(widen_input(torch.load(a.init), n_in))
+    tl = DataLoader(Lines(tr, True, a.synth, n_in, a.drop_audio), batch_sampler=ByWidth(tr, a.batch, True, a.synth), collate_fn=collate,
                     num_workers=a.workers, persistent_workers=True)
-    vl = DataLoader(Lines(va, False), batch_sampler=ByWidth(va, 128, False), collate_fn=collate,
+    vl = DataLoader(Lines(va, False, 0, n_in), batch_sampler=ByWidth(va, 128, False), collate_fn=collate,
                     num_workers=4)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.epochs * len(tl), pct_start=0.1)

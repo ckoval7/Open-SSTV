@@ -25,7 +25,7 @@ from open_sstv.core.decoder import _PIXEL_DECODERS, _sanitize_audio
 from open_sstv.core.demod import baseband_frequency, demod_bandwidth_for_snr
 from open_sstv.core.dsp_utils import sstv_bandpass as _bandpass
 from open_sstv.core.modes import MODE_TABLE, Mode, ModeSpec, mode_from_vis
-from open_sstv.core.restore import restore_image
+from open_sstv.core.restore import ScanReads, restore_image
 from open_sstv.core.station_id import StationId, find_station_ids
 from open_sstv.core.sync import line0_sync_hint
 from open_sstv.core.sync_detect import MIN_LINES, detect_line_sync
@@ -34,6 +34,8 @@ from open_sstv.core.vis import detect_vis_afc
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
+
+    from open_sstv.ml.audio_planes import AudioPlanes
 
 _log = logging.getLogger(__name__)
 
@@ -98,7 +100,9 @@ class DeepImage:
     significance of sync over the decoded interval.
 
     ``end_s`` is where the last decoded line ends, and ``station_ids`` the
-    FSK and CW IDs read after the image (``core.station_id``).
+    FSK and CW IDs read after the image (``core.station_id``). ``audio``
+    holds the audio behind each pixel (``ml.audio_planes``) on the frame's
+    grid, when ``deep_search`` was asked for it.
     """
 
     image: Image.Image
@@ -113,6 +117,7 @@ class DeepImage:
     sync_z: float
     end_s: float = float("nan")
     station_ids: tuple[StationId, ...] = ()
+    audio: AudioPlanes | None = None
 
     @property
     def complete(self) -> bool:
@@ -137,6 +142,7 @@ def deep_search(
     denoise: bool = True,
     steer: bool = False,
     station_ids: bool = True,
+    audio_planes: bool = False,
 ) -> list[DeepImage]:
     """Decode up to 16 images and return them in order of first sync.
 
@@ -148,7 +154,9 @@ def deep_search(
     denoising (``restore_image``). With ``station_ids`` (the default),
     the FSK and CW IDs after each image are read into
     ``DeepImage.station_ids``, and their audio is not searched for
-    images. Return an empty list for empty or multidimensional input,
+    images. With ``audio_planes`` (and ``denoise``), each image keeps the
+    audio behind its pixels in ``DeepImage.audio``, for TextNet. Return an
+    empty list for empty or multidimensional input,
     rates below 1000 Hz, or no detections.
     """
     arr = np.asarray(samples, dtype=np.float64)
@@ -179,7 +187,7 @@ def deep_search(
         later = [h for h in headers[i + 1 :] if MODE_TABLE[h.mode] in timing]
         if later:
             limit = max(vis.end, later[0].end - int(_VIS_S * fs))
-        got = _from_vis(arr, fs, vis, limit, denoise, cancelled, steer)
+        got = _from_vis(arr, fs, vis, limit, denoise, cancelled, steer, audio_planes)
         if got is not None:
             found.append(got[0])
             covered.append(got[1])
@@ -199,7 +207,7 @@ def deep_search(
         lo, hi = gaps.pop(0)
         if hi - lo < min_gap:
             continue
-        got = _from_sync(arr, filtered, fs, lo, hi, cancelled, denoise, steer)
+        got = _from_sync(arr, filtered, fs, lo, hi, cancelled, denoise, steer, audio_planes)
         if got is None:
             continue
         ilo, ihi = got[1]
@@ -351,28 +359,38 @@ def _render(
     denoise: bool,
     cancelled: Callable[[], bool],
     steer: bool = False,
-) -> Image.Image | None:
+    planes: bool = False,
+) -> tuple[Image.Image, AudioPlanes | None] | None:
     """Return a full frame with black rows outside the decoded interval.
 
     ``audio`` contains mono samples at ``fs`` Hz. ``starts`` gives sample
     indices for successive lines of ``spec`` from zero-based ``first_row``.
     ``offset_hz`` is the tuning offset in Hz and ``snr_db`` the SNR in a
     2500 Hz bandwidth in dB. ``denoise`` selects ``restore_image`` over
-    the live decoder's pixel path; ``steer`` is passed to it. Return
-    ``None`` if decoding fails, is cancelled, or the mode has no pixel
-    decoder.
+    the live decoder's pixel path; ``steer`` is passed to it. Return the
+    frame and, with ``planes`` and ``denoise``, its audio planes
+    (``ml.audio_planes``) on the frame's grid, else ``None`` for them.
+    Return ``None`` if decoding fails, is cancelled, or the mode has no
+    pixel decoder.
     """
     rows = spec.display_height // spec.height
     if denoise:
+        reads: list[ScanReads] = []
         pixels = restore_image(
-            audio, fs, spec, starts, offset_hz, snr_db, cancel=cancelled, steer=steer
+            audio, fs, spec, starts, offset_hz, snr_db, cancel=cancelled, steer=steer,
+            reads=reads,
         )
         if pixels is None:
             return None
         frame = np.zeros((spec.display_height, spec.width, 3), dtype=np.uint8)
         top = first_row * rows
         frame[top : top + pixels.shape[0]] = pixels[: frame.shape[0] - top]
-        return Image.fromarray(frame)
+        found = None
+        if planes and reads:
+            from open_sstv.ml.audio_planes import audio_planes
+
+            found = audio_planes(audio, fs, spec, reads[0]).shifted(spec.display_height, top)
+        return Image.fromarray(frame), found
     decoder = _PIXEL_DECODERS.get(spec.name)
     if decoder is None:
         return None
@@ -390,7 +408,7 @@ def _render(
     rgb = np.array(image)
     rgb[: first_row * rows] = 0
     rgb[(first_row + len(starts)) * rows :] = 0
-    return Image.fromarray(rgb)
+    return Image.fromarray(rgb), None
 
 
 def _vis_lines(
@@ -447,11 +465,12 @@ def _from_vis(
     denoise: bool,
     cancelled: Callable[[], bool],
     steer: bool = False,
+    planes: bool = False,
 ) -> tuple[DeepImage, tuple[int, int]] | None:
     """Decode the image after header ``vis`` in mono samples ``arr`` at ``fs`` Hz.
 
     ``limit`` is the exclusive sample limit for line starts. ``denoise``,
-    ``cancelled`` and ``steer`` are passed to ``_render``. Return the
+    ``cancelled``, ``steer`` and ``planes`` are passed to ``_render``. Return the
     image and its half-open sample range, or ``None`` for insufficient
     sync or a failed decode.
     """
@@ -465,11 +484,12 @@ def _from_vis(
     if ext is None or ext[1] < MIN_LINES or ext[2] < _CONFIRM_Z:
         return None
     starts = starts[: ext[1]]
-    image = _render(
-        audio, fs, spec, starts, 0, vis.offset_hz, vis.snr_db, denoise, cancelled, steer
+    got = _render(
+        audio, fs, spec, starts, 0, vis.offset_hz, vis.snr_db, denoise, cancelled, steer, planes
     )
-    if image is None:
+    if got is None:
         return None
+    image, aud = got
     _log.info(
         "deep search: %s from VIS at %.1f s, %d/%d lines (sync z=%.0f)",
         vis.mode.value, vis.end / fs, len(starts), spec.height, ext[2],
@@ -485,6 +505,7 @@ def _from_vis(
         offset_hz=vis.offset_hz,
         snr_db=vis.snr_db,
         sync_z=ext[2],
+        audio=aud,
     )
     return found, (vis.end - int(_VIS_S * fs), lo + int(starts[-1] + line))
 
@@ -498,11 +519,12 @@ def _from_sync(
     cancelled: Callable[[], bool],
     denoise: bool,
     steer: bool = False,
+    planes: bool = False,
 ) -> tuple[DeepImage, tuple[int, int]] | None:
     """Decode one image by line sync in the sample interval ``[lo, hi)``.
 
     Pass mono samples ``arr`` and their bandpassed copy ``filtered`` at
-    ``fs`` Hz. ``denoise`` and ``steer`` are passed to ``_render``. Return the image and
+    ``fs`` Hz. ``denoise``, ``steer`` and ``planes`` are passed to ``_render``. Return the image and
     its half-open sample range, or ``None`` if ``cancelled()`` stops the
     search or no image decodes.
     """
@@ -563,12 +585,13 @@ def _from_sync(
     )
     if not starts:
         return None
-    image = _render(
+    got = _render(
         audio, fs, spec, starts, first_row, lock.offset_hz, lock.snr_db, denoise, cancelled,
-        steer,
+        steer, planes,
     )
-    if image is None:
+    if got is None:
         return None
+    image, aud = got
     _log.info(
         "deep search: %s from line sync at %.1f s, rows %d–%d of %d "
         "(fold z=%.0f, sync z=%.0f, %+.0f Hz)",
@@ -586,6 +609,7 @@ def _from_sync(
         offset_hz=lock.offset_hz,
         snr_db=lock.snr_db,
         sync_z=sync_z,
+        audio=aud,
     )
     return found, (seg_lo + int(positions[a] - period), seg_lo + int(positions[b - 1] + period))
 

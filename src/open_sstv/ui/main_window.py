@@ -2372,7 +2372,9 @@ class MainWindow(QMainWindow):
         # Constructor-args pattern: path lives on the worker before
         # thread.start, so we don't need QMetaObject.invokeMethod /
         # Q_ARG to ship it across the thread boundary.
-        worker = OfflineDecodeWorker(path, steer=self._config.rx_ml_steer)
+        worker = OfflineDecodeWorker(
+            path, steer=self._config.rx_ml_steer, read_text=self._config.rx_read_text
+        )
         # Strong refs survive past the end of this slot so the worker
         # isn't GC'd before thread.started → worker.run fires.
         self._offline_decode_thread = thread

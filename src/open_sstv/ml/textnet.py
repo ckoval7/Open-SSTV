@@ -33,6 +33,8 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
+    from open_sstv.ml.audio_planes import AudioPlanes
+
 # Index 0 is the CTC blank. Lower case is read as upper case; Ø is the
 # slashed zero some templates draw.
 CHARSET = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-.:Ø"
@@ -40,6 +42,7 @@ N_CLASSES = len(CHARSET) + 1
 CROP_H = 32
 MAX_CROP_W = 1024
 REC_STRIDE = 4  # crop pixels per recognizer column
+REC_IN_AUDIO = 4 + 9 + 2  # picture, audio planes (``ml.audio_planes``), two flags
 DET_STRIDE = 4  # picture pixels per detector cell
 DET_THRESHOLD = 0.5
 MERGE_GAP = 0.8  # of the line height: word spaces are 0.3-0.6
@@ -138,11 +141,16 @@ def _planes(rgb: NDArray) -> NDArray[np.float32]:
     return np.concatenate([x.transpose(2, 0, 1), lum[None]], 0) - 0.5
 
 
-def crop_line(rgb: NDArray, box: tuple[int, int, int, int]) -> NDArray[np.float32]:
-    """The recognizer's input for ``box``: ``(4, CROP_H, W)``, W a multiple of ``REC_STRIDE``.
+def crop_line(rgb: NDArray, box: tuple[int, int, int, int],
+              audio: AudioPlanes | None = None) -> NDArray[np.float32]:
+    """The recognizer's input for ``box``: ``(C, CROP_H, W)``, W a multiple of ``REC_STRIDE``.
 
     The box is padded by a quarter of its height on each side, clipped to
     the picture and scaled to ``CROP_H`` rows, keeping the aspect ratio.
+    C is 4 (R, G, B, luma) without ``audio`` (``ml.audio_planes``, on the
+    picture's grid), and ``REC_IN_AUDIO`` with it: then the audio planes
+    follow, cut and scaled the same way, and two flags (audio from an RGB
+    mode, from a YCrCb mode). ``fit_crop`` adapts a crop to a model.
     """
     from PIL import Image
 
@@ -159,7 +167,34 @@ def crop_line(rgb: NDArray, box: tuple[int, int, int, int]) -> NDArray[np.float3
     w = round(patch.shape[1] * scale / REC_STRIDE) * REC_STRIDE
     w = int(np.clip(w, REC_STRIDE * 4, MAX_CROP_W))
     img = Image.fromarray(np.ascontiguousarray(patch)).resize((w, CROP_H), Image.BILINEAR)
-    return _planes(np.asarray(img))
+    planes = _planes(np.asarray(img))
+    if audio is None:
+        return planes
+    cut = audio.cut(y0, y1, x0, x1)
+    extra = [_resize_plane(a, w) for a in (*cut.hi, *cut.lo)]
+    flags = np.zeros((2, CROP_H, w), np.float32)
+    flags[int(audio.ycc)] = 1.0
+    return np.concatenate([planes, np.stack(extra), flags])
+
+
+def _resize_plane(a: NDArray, w: int) -> NDArray[np.float32]:
+    from PIL import Image
+
+    if a.size == 0:
+        return np.zeros((CROP_H, w), np.float32)
+    img = Image.fromarray(np.ascontiguousarray(a, dtype=np.float32))  # mode "F"
+    return np.asarray(img.resize((w, CROP_H), Image.BILINEAR), np.float32)
+
+
+def fit_crop(crop: NDArray, n_in: int) -> NDArray[np.float32]:
+    """``crop`` with ``n_in`` channels: audio planes dropped for a picture-only
+    model, zeros (no audio) added for an audio model."""
+    c = crop.shape[0]
+    if c == n_in:
+        return crop
+    if c > n_in:
+        return crop[:n_in]
+    return np.concatenate([crop, np.zeros((n_in - c, *crop.shape[1:]), np.float32)])
 
 
 # --------------------------------------------------------------------------
@@ -171,8 +206,12 @@ def _conv(w: rt.Weights, name: str, x: NDArray, **kw) -> NDArray:
 
 
 def recognize_logits(w: rt.Weights, crop: NDArray) -> NDArray[np.float32]:
-    """Recognizer: ``(4, CROP_H, W)`` to log-probabilities ``(W / REC_STRIDE, N_CLASSES)``."""
+    """Recognizer: ``(C, CROP_H, W)`` to log-probabilities ``(W / REC_STRIDE, N_CLASSES)``.
+
+    ``crop`` is fitted to the model's input channels (``fit_crop``).
+    """
     relu = rt.relu
+    crop = fit_crop(crop, w["c1.weight"].shape[1])
     x = relu(_conv(w, "c1", crop, padding=1))
     x = rt.max_pool2d(x, 2)
     x = relu(_conv(w, "c2", x, padding=1))
@@ -466,6 +505,11 @@ def load_weights() -> tuple[rt.Weights, tuple[rt.Weights, ...]] | None:
     return None if det is None or not recs else (det, recs)
 
 
+def wants_audio() -> bool:
+    """True when a shipped recognizer takes audio planes (``ml.audio_planes``)."""
+    return any(w["c1.weight"].shape[1] > 4 for w in _recognizers())
+
+
 def read_logits(rec: rt.Weights | tuple[rt.Weights, ...], crop: NDArray) -> NDArray[np.float32]:
     """``recognize_logits`` of one recognizer, or of several with their probabilities averaged."""
     if isinstance(rec, rt.Weights):
@@ -518,16 +562,18 @@ def apply_ids(logp: NDArray, text: str, log_prob: float, calls: Sequence[str],
 
 def read_line(rgb: NDArray, box: tuple[int, int, int, int],
               rec: rt.Weights | tuple[rt.Weights, ...] | None = None, *,
-              beam: int = 12, known_calls: Sequence[str] = ()) -> TextRead | None:
+              beam: int = 12, known_calls: Sequence[str] = (),
+              audio: AudioPlanes | None = None) -> TextRead | None:
     """Read the text in ``box``; ``None`` without recognizer weights.
 
-    ``known_calls`` are callsigns from the station's FSK or CW ID; a
+    ``audio`` are the picture's audio planes (``ml.audio_planes``), when
+    it was decoded from audio here. ``known_calls`` are callsigns from the station's FSK or CW ID; a
     reading close to one is checked against it (``apply_ids``).
     """
     rec = rec or _recognizers()
     if not rec:
         return None
-    logp = read_logits(rec, crop_line(rgb, box))
+    logp = read_logits(rec, crop_line(rgb, box, audio))
     text, lp, g = rerank(beam_search(logp, beam=beam))
     match = None
     if known_calls and text:
@@ -539,7 +585,7 @@ def read_line(rgb: NDArray, box: tuple[int, int, int, int],
         # (a house beside a call read as "CQ"): keep the call alone.
         narrow = _call_box(rgb, box, logp, text, match)
         if narrow is not None:
-            logp = read_logits(rec, crop_line(rgb, narrow))
+            logp = read_logits(rec, crop_line(rgb, narrow, audio))
             lp = ctc_log_likelihood(logp, match)
             # The station ID vouches for every character of its call.
             return TextRead(match, narrow, float(math.exp(lp / len(match))), float(lp),
@@ -588,8 +634,10 @@ def _call_box(rgb: NDArray, box: tuple[int, int, int, int], logp: NDArray, text:
 def read_text(rgb: NDArray,
               weights: tuple[rt.Weights, rt.Weights | tuple[rt.Weights, ...]] | None = None,
               *, min_confidence: float = 0.0, min_weakest: float = 0.0,
-              known_calls: Sequence[str] = ()) -> list[TextRead]:
+              known_calls: Sequence[str] = (), audio: AudioPlanes | None = None) -> list[TextRead]:
     """Find and read every text line on ``rgb`` (``(H, W, 3)`` uint8), top to bottom.
+
+    ``audio`` are the picture's audio planes, passed to ``read_line``.
 
     Readings below ``min_confidence`` (the per-character geometric mean) or
     ``min_weakest`` (the doubtful-character score, ``TextRead.weakest``)
@@ -604,7 +652,7 @@ def read_text(rgb: NDArray,
     rgb = np.asarray(rgb)
     out = []
     for box, _ in boxes_from_map(detect_map(det, rgb), rgb.shape[:2]):
-        r = read_line(rgb, box, rec, known_calls=known_calls)
+        r = read_line(rgb, box, rec, known_calls=known_calls, audio=audio)
         if r is not None and r.text and r.confidence >= min_confidence and r.weakest >= min_weakest:
             out.append(r)
     return sorted(out, key=lambda r: (r.box[1], r.box[0]))
@@ -627,7 +675,8 @@ def legibility(reads: list[TextRead]) -> float:
 __all__ = [
     "CHARSET", "CONFIDENT", "MIN_CONFIDENT_CHARS", "CROP_H", "ID_EDITS", "ID_MARGIN", "N_CLASSES",
     "SHOW_SHARE", "SURE_CHAR", "char_confidence",
-    "TextRead", "align", "apply_ids", "beam_search", "boxes_from_map", "crop_line",
+    "TextRead", "align", "apply_ids", "beam_search", "boxes_from_map", "crop_line", "fit_crop",
+    "wants_audio",
     "ctc_log_likelihood", "detect_map",
     "encode_label", "greedy", "label_ok", "legibility", "load_weights", "merge_boxes", "read_line",
     "read_logits", "read_text", "recognize_logits", "rerank", "weakest",

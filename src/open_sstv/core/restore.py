@@ -39,6 +39,7 @@ texture that stronger smoothing (up to 3 dB more) would flatten
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -616,7 +617,25 @@ def _steer_starts(
     return starts + out.dt_ms / 1000.0 * fs
 
 
-def restore_image(
+@dataclass(frozen=True, slots=True)
+class ScanReads:
+    """Where each scan of an image was read from the audio, before denoising.
+
+    ``scans`` gives each scan's ``(offset_ms, span_ms)`` after the colour
+    alignment (``_layout`` order), ``starts`` the line starts in samples
+    after any LineNet steer, ``inst`` the frequency track and ``planes``
+    the raw scans in byte units.
+    """
+
+    family: str
+    scans: tuple[tuple[float, float], ...]
+    starts: NDArray[np.float64]
+    inst: NDArray[np.float64]
+    planes: tuple[NDArray, ...]
+    snr: float
+
+
+def read_scans(
     audio: NDArray,
     fs: int,
     spec: ModeSpec,
@@ -624,27 +643,12 @@ def restore_image(
     offset_hz: float,
     snr_db: float,
     *,
-    cancel: Cancel | None = None,
-    row_check: bool = True,
     steer: bool = False,
-) -> NDArray[np.uint8] | None:
-    """Decode and denoise the lines of one image.
+) -> ScanReads | None:
+    """Demodulate one image and read its scans (``restore_image`` before denoising).
 
-    ``audio`` contains mono samples at ``fs`` Hz; ``starts`` gives the
-    sample index of successive lines of ``spec``, the first on an even
-    image row. ``offset_hz`` is the tuning offset and ``snr_db`` the
-    fallback SNR (2500 Hz) for when the sync pulses cannot be measured.
-
-    Return RGB rows ``(lines × rows_per_line, width, 3)``, or ``None`` if
-    the mode has no layout, there are fewer than two lines, or ``cancel``
-    returns true. With ``row_check`` (the default), rows that disagree with
-    both neighbours count as noisier, so the denoiser rebuilds them more
-    from the rows around them. With ``steer``, LineNet (``open_sstv.ml``)
-    moves each line's start to where its picture sits, which on multipath
-    channels is the stronger path rather than the first; without shipped
-    weights it does nothing.
+    ``None`` if the mode has no layout or there are fewer than two lines.
     """
-    cancelled: Cancel = cancel or (lambda: False)
     layout = _layout(spec)
     if layout is None or len(starts) < 2:
         return None
@@ -663,7 +667,48 @@ def restore_image(
         for c, px in enumerate(shifts):
             if abs(px) >= _ALIGN_MIN_PX:
                 o, span = scans[c]
-                planes[c] = _scan_planes(inst, fs, s, o + px * span / spec.width, span, spec.width)
+                scans[c] = (o + px * span / spec.width, span)
+                planes[c] = _scan_planes(inst, fs, s, *scans[c], spec.width)
+    return ScanReads(family, tuple(scans), s, inst, tuple(planes), snr)
+
+
+def restore_image(
+    audio: NDArray,
+    fs: int,
+    spec: ModeSpec,
+    starts: list[int],
+    offset_hz: float,
+    snr_db: float,
+    *,
+    cancel: Cancel | None = None,
+    row_check: bool = True,
+    steer: bool = False,
+    reads: list[ScanReads] | None = None,
+) -> NDArray[np.uint8] | None:
+    """Decode and denoise the lines of one image.
+
+    ``audio`` contains mono samples at ``fs`` Hz; ``starts`` gives the
+    sample index of successive lines of ``spec``, the first on an even
+    image row. ``offset_hz`` is the tuning offset and ``snr_db`` the
+    fallback SNR (2500 Hz) for when the sync pulses cannot be measured.
+
+    Return RGB rows ``(lines × rows_per_line, width, 3)``, or ``None`` if
+    the mode has no layout, there are fewer than two lines, or ``cancel``
+    returns true. With ``row_check`` (the default), rows that disagree with
+    both neighbours count as noisier, so the denoiser rebuilds them more
+    from the rows around them. With ``steer``, LineNet (``open_sstv.ml``)
+    moves each line's start to where its picture sits, which on multipath
+    channels is the stronger path rather than the first; without shipped
+    weights it does nothing. ``reads``, when given, gets the ``ScanReads``
+    the picture was made from (for ``ml.audio_planes``).
+    """
+    cancelled: Cancel = cancel or (lambda: False)
+    got = read_scans(audio, fs, spec, starts, offset_hz, snr_db, steer=steer)
+    if got is None:
+        return None
+    if reads is not None:
+        reads.append(got)
+    family, planes, snr = got.family, list(got.planes), got.snr
     if family == "rgb":
         stacked = np.stack(planes, axis=-1)
         rebuilt = None
@@ -700,4 +745,6 @@ def restore_image(
     return np.clip(np.round(rgb), 0, 255).astype(np.uint8)
 
 
-__all__ = ["demodulate", "image_snr", "restore_bandwidth", "restore_image"]
+__all__ = [
+    "ScanReads", "demodulate", "image_snr", "read_scans", "restore_bandwidth", "restore_image",
+]
