@@ -287,9 +287,9 @@ class LogQsoDialog(QDialog):
         call = self._callsign.text().strip()
         if callsign.has_unsure(call):
             QMessageBox.warning(
-                self, "Callsign not finished",
-                f"{call.upper()} still has a ? where the text reader was unsure of a "
-                "character. Type the right character before saving.",
+                self, "Incomplete callsign",
+                f"Each ? in {call.upper()} marks an unclear character. "
+                "Replace each ? with the correct character before saving.",
             )
             self._callsign.setFocus()
             self._callsign.setSelection(call.index("?"), 1)

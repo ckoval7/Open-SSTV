@@ -181,10 +181,10 @@ sstv-app-decode: station ID at 25.5 s: W1XYZ (FSK ID)
 An ID it doesn't trust ends in ", unconfirmed", for example
 `K3ABC (FSK ID, unconfirmed)`. Use `-q` to hide these lines.
 
-`--read-text` prints the text it reads on each image (see
-[Text on Received Images](#76-text-on-received-images)). A line it is
-unsure of is printed with a ? for each character it couldn't read. With
-`--deep`, the station ID helps it read the callsign:
+`--read-text` prints the [text on each received image](#76-text-on-received-images).
+A `?` marks a character the reader was unsure of. With `--deep`, the
+reader can use a station ID to confirm a callsign. Here's an example
+with two lines of text.
 
 ```
 sstv-app-decode: text on out.png: "CQ DE K3ABC" (confidence 0.94)
@@ -358,41 +358,40 @@ callsign.
 
 ### 7.6 Text on Received Images
 
-Open-SSTV reads the text on each received image, such as callsigns,
-reports and names:
+Click a callsign on the preview or in the list below it to copy it to
+**ToCall** in the QSO panel. Open-SSTV reads callsigns, reports, and
+names on each received image. It shows the text above each outline on
+the preview and lists it below the preview after any station ID.
+The outlines and labels don't appear on saved images.
 
-- A line it reads with confidence is outlined in green on the preview,
-  with the text above it.
-- A line it is less sure of is still shown when most of its characters
-  are clear. Each character it couldn't read is shown as **?**, and the
-  line is outlined in amber. For example, a weak picture that says
-  "De KA0RG" can show as `DE KA?R?`.
-- The outlines are drawn on the preview only; saved images are
-  unchanged. The lines are also listed under the preview, after the
-  station ID if there is one.
-- Click a callsign, in an outline on the preview or in the list under it,
-  to put it in **ToCall** in the QSO panel. A callsign with a **?** goes
-  in as it is: ToCall is outlined in amber until you type the missing
-  characters.
-- When the confident text makes the sender clear, the callsign is offered
-  in the **Log QSO** dialog: the callsign after "DE", or else the only
-  callsign on the image other than yours. A callsign with a **?** is
-  never offered. A station ID replaces a callsign offered from the text,
-  but nothing replaces a callsign you typed.
+- A green outline means the line has no question marks. Open-SSTV shows
+  confident lines as read.
+- An amber outline means the reader marked doubtful characters with
+  `?`. On a weak signal, you might see `DE KA?R?` for "De KA0RG".
 
-A contact whose callsign still has a **?** can't be logged. The **Log
-QSO** dialog won't save until you fix it, **Log QSOs silently** opens the
-dialog instead of saving, and **External Log** refuses to send it. Fix
-the callsign in ToCall before you transmit too: templates put ToCall on
-the picture you send.
+For a less confident line to appear, the reader must be sure of at least
+four characters and at least 60% of the line, excluding spaces. Lines
+shorter than four characters stay hidden because the reader can mistake
+small marks for "73". A station ID confirms only its own callsign. If
+the rest of the line is doubtful, you may see the callsign alone.
 
-Text of fewer than four characters is not shown (small marks often read
-as "73"). A station ID confirms only its own callsign: on a line it is
-otherwise unsure of, only that callsign is shown. Even so, about one
-confident line in nine is misread, so check the callsign before you save
-the log entry. Reading takes about a fifth of a second per image. To turn
-it off, clear **Read text on received images** in **Settings → Audio →
-Receive**.
+If you click `KA?R?`, **ToCall** stays outlined in amber until you replace
+both question marks. Check it before you transmit if your template puts
+**ToCall** on the picture.
+
+**Log QSO** suggests the callsign after "DE" in confident text. If there's
+no such call, it suggests the only callsign other than yours in that text.
+It never suggests a call with a `?`. A trusted station ID can replace a
+suggestion, but it won't overwrite a callsign you typed. The reader
+misread about one confident line in nine in tests, so check the callsign
+before you save.
+
+While the callsign contains a `?`, **Log QSO** won't save the contact
+and **External Log** won't send it. Even with **Log QSOs silently**
+selected, the dialog opens so you can correct the call.
+
+Reading takes about a fifth of a second per image. To turn it off, go to
+**Settings → Audio → Receive** and clear **Read text on received images**.
 
 ---
 

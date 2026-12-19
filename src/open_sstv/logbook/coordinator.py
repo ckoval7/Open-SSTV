@@ -82,8 +82,8 @@ class UnsureCallsignError(ValueError):
     """A QSO's callsign holds a "?" the text reader could not read."""
 
     def __init__(self, call: str) -> None:
-        super().__init__(f"Fix the callsign {call}: each ? is a character the text reader "
-                         "was unsure of")
+        super().__init__(f"Each ? in callsign {call} marks an unclear character. "
+                         "Replace each ? before logging.")
         self.call = call
 
 

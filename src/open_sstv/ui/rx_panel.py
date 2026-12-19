@@ -166,8 +166,9 @@ class RxPanel(QWidget):
         self._read_label.setOpenExternalLinks(False)
         self._read_label.linkActivated.connect(self._on_call_link)
         self._read_label.setToolTip(
-            "Click a callsign to put it in ToCall. A ? marks a character the\n"
-            "reader was unsure of: fix it in ToCall before logging the contact."
+            "Click a callsign to copy it to ToCall.\n"
+            "A ? marks an unclear character.\n"
+            "Replace each ? in ToCall before logging."
         )
         self._read_label.setVisible(False)
         layout.addWidget(self._read_label)
@@ -433,8 +434,8 @@ class RxPanel(QWidget):
             if event.type() == QEvent.Type.MouseMove:
                 if call:
                     self._preview.setCursor(Qt.CursorShape.PointingHandCursor)
-                    fix = " (fix each ? before logging)" if "?" in call else ""
-                    self._preview.setToolTip(f"Click to set ToCall to {call}{fix}")
+                    fix = "\nReplace each ? before logging." if "?" in call else ""
+                    self._preview.setToolTip(f"Click to copy {call} to ToCall.{fix}")
                 else:
                     self._preview.unsetCursor()
                     self._preview.setToolTip("")

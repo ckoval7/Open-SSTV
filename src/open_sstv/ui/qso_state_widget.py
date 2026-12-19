@@ -293,8 +293,9 @@ class QSOStateWidget(QWidget):
         if callsign.has_unsure(text):
             self._tocall.setStyleSheet("QLineEdit { border: 2px solid #f0b43c; }")
             self._tocall.setToolTip(
-                "Each ? is a character the text reader was unsure of. Fix it before "
-                "logging, and before sending a picture that shows ToCall."
+                "A ? marks an unclear character.\n"
+                "Replace each ? before logging or sending\n"
+                "an image that shows ToCall."
             )
         else:
             self._tocall.setStyleSheet("")

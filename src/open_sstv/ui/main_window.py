@@ -1777,7 +1777,7 @@ class MainWindow(QMainWindow):
             return
         if callsign.has_unsure(call):
             self.statusBar().showMessage(
-                f"UDP log: fix each ? in ToCall {call} first", 8000
+                f"Replace each ? in ToCall ({call}) before UDP logging.", 8000
             )
             return
         rst_received, qth, grid = self._tx_panel.get_contact_fields()
@@ -1893,7 +1893,7 @@ class MainWindow(QMainWindow):
         unsure = callsign.has_unsure(draft.callsign or "")
         if unsure and dialog_busy:
             self.statusBar().showMessage(
-                f"Not logged: fix each ? in {draft.callsign}, then log it", 8000
+                f"Not logged. Replace each ? in {draft.callsign} and try again.", 8000
             )
             return
         if not unsure and (
@@ -2071,7 +2071,7 @@ class MainWindow(QMainWindow):
         self._tx_panel.set_tocall(call)
         if callsign.has_unsure(call):
             self.statusBar().showMessage(
-                f"ToCall set to {call}: fix each ? before logging the contact", 8000
+                f"ToCall set to {call}. Replace each ? before logging.", 8000
             )
         else:
             self.statusBar().showMessage(f"ToCall set to {call}", 4000)

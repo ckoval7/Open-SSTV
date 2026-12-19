@@ -831,57 +831,74 @@ the line under it, and fill the QSO panel's ToCall.
 
 ## Unsure characters (19 Dec 2026)
 
-**Problem.** An on-air Martin M2 at about −9 dB said "Hi KS4OT JIMMY /
-De KA0RG / Op Ron". Every line read at confidence 0.68–0.88, under
-`CONFIDENT` (0.9), so nothing showed; and the reader took the G of KA0RG
-for a C. The reads were mostly right, but the line gate hid a whole line
-for one doubtful character.
+An on-air Martin M2 image at about −9 dB said "Hi KS4OT JIMMY /
+De KA0RG / Op Ron". The reader got most characters right but mistook
+the G in KA0RG for a C. All three lines scored 0.68–0.88, below
+`CONFIDENT` (0.9), so the preview showed none of them. With doubtful
+characters marked, the same picture reads
+`? KS4OT J?MMY · DE KA?R? · OP: ??N`.
 
-**Per-character probability** (`textnet.char_confidence`). Each character
-of the reading is compared with the same text where that character is
-swapped for one of the 4 classes its columns rate highest, or dropped:
-p = 1 / (1 + Σ exp(ll_rival − ll)), with the CTC forward likelihood. A
-character whose own column peak is above 0.99 skips the comparison. It
-costs 2–13 ms a line.
+**Character scores.** For each non-space character, `textnet.char_confidence`
+compares the original line with versions that substitute or delete
+that character. It tries the 4 highest-scoring alternatives in the
+columns aligned with the character. Using CTC forward log likelihoods,
+the score is `p = 1 / (1 + Σ exp(ll_rival − ll))`, with each exponent
+capped at 50. If the character's peak probability is at least 0.99,
+the reader uses that peak and skips the comparison. Spaces score 1.
+Scoring took 2–13 ms per line.
 
-**Calibration** (2,087 validation lines, GPU). Characters at or above 0.7
-were right 97.5 % of the time, and the bar kept 83 % of the right ones
-(0.8: 98.4 % / 72 %; 0.9: 99.2 % / 66 %). In confident lines, characters
-below 0.7 were still right 90 % of the time; in other lines, 46 %. So
-confident lines are shown as read, and only other lines are marked.
+**Calibration.** On 2,087 validation lines scored on the GPU, raising
+the cutoff improved accuracy but hid more correct characters.
 
-**Display** (`TextRead.marked`, `TextRead.shown`, `PictureText.shown`). A
-character below `SURE_CHAR` (0.7) shows as "?". A line that isn't
-confident is shown when at least `MIN_CONFIDENT_CHARS` (4) of its
-characters, and `SHOW_SHARE` (60 %) of them, are sure. On the card corpus
-(310 recordings) the lines shown rose from 383 to 991; 75 % of them had
-every unmarked character right (most of the rest drop or add a character,
-which a "?" can't mark, like "H" for "Hi"), and 3 of 476 boxes with no text
-under them would show. The on-air picture now shows "? KS4OT J?MMY ·
-DE KA?R? · OP: ??N". A stricter 0.8 bar for callsign characters was tried
-and dropped: it turned KA0RC into "?A???", which can't be clicked or
-usefully fixed.
+| Cutoff | Accuracy above or at cutoff | Correct characters retained |
+| --- | ---: | ---: |
+| 0.7 | 97.5 % | 83 % |
+| 0.8 | 98.4 % | 72 % |
+| 0.9 | 99.2 % | 66 % |
 
-**Calls with "?"** (`callsign.is_partial_callsign`, `callsign.call_words`).
-A word is offered as a call when at most half of it is "?", a letter or
-digit in place of each "?" makes it a callsign, and a sure digit remains
-or it stands where a call goes (after CQ, next to DE). Without that last
-rule, "J?MMY" passed as J0MMY.
+Below 0.7, characters were still correct 90 % of the time in confident
+lines and 46 % in other lines. That's why `TextRead.marked` leaves
+confident lines alone. In other lines it replaces each character below
+`SURE_CHAR` (0.7) with `?`.
 
-**Logging guard** (`callsign.has_unsure`). Clicking a marked call puts it
-in ToCall, outlined in amber. `LogbookCoordinator.save_draft` raises
-`UnsureCallsignError` for a callsign with "?", the Log QSO form won't
-save one, silent logging opens the form instead, and the UDP External Log
-refuses. The sender's call offered to the form still comes only from
-confident lines.
+**Display.** `TextRead.shown` includes confident lines. For any other
+line, at least 4 characters (`MIN_CONFIDENT_CHARS`) and at least 60 %
+of the characters (`SHOW_SHARE`) must score 0.7 or higher. Spaces don't
+count. `PictureText.shown` collects the lines that qualify.
 
-**Retraining.** Fine-tuning recognizer run 3 on synthetic lines with
-per-channel RGB noise up to σ 60 (measured on the on-air picture: 25–60
-per channel) left validation at 0.419 exact (0.420 before) and the card
-and meme hold-outs flat, and the picture still read KA0RC, so it was not
-kept. A retrain on generated weak Martin and Scottie transmissions
-(`make_data --profile rgb_weak`: −8 to +6 dB, 20,000 transmissions) is in
-progress; its results will be added here.
+Across 310 card recordings, the number of lines shown rose from 383 to
+991. In 75 % of the displayed lines, every unmarked character was right.
+Most remaining errors were insertions or omissions. A `?` can't flag
+the missing "i" when the reader sees "H" for "Hi". Of 476 boxes without
+text, 3 passed the display threshold.
+
+**Partial callsigns.** A separate 0.8 cutoff for callsign characters
+turned KA0RC into `?A???`, leaving too little to click or correct.
+We dropped that cutoff. The function `callsign.is_partial_callsign`
+allows up to four question marks covering at most half the word.
+Some combination of letters or digits in their place must make a valid
+callsign. At least one digit must remain visible unless
+`callsign.call_words` finds the word immediately after CQ or on either
+side of DE. Without that check, `J?MMY` qualified because it could
+spell J0MMY.
+
+**Logging.** Clicking a partial callsign copies it to **ToCall**, which
+stays outlined in amber while it contains a `?`. Only confident lines
+supply sender suggestions from the picture text. If `callsign.has_unsure`
+finds a `?`, **Log QSO** blocks saving, silent logging opens the form,
+and **External Log** sends nothing over UDP.
+`LogbookCoordinator.save_draft` raises `UnsureCallsignError` for the same
+case.
+
+**Retraining.** The on-air picture had noise of σ 25–60 per RGB channel.
+Fine-tuning recognizer run 3 on synthetic lines with noise up to σ 60
+per channel changed the validation exact-match rate from 0.420 to 0.419.
+Scores on the card and meme holdouts stayed flat, and the reader still
+returned KA0RC. We discarded that model.
+
+As of 19 Dec 2026, retraining was underway on 20,000 synthetic Martin
+and Scottie transmissions from −8 to +6 dB (`make_data --profile rgb_weak`).
+Results were pending.
 
 ## Phases
 

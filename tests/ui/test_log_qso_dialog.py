@@ -163,7 +163,7 @@ def test_a_callsign_with_unsure_characters_keeps_the_form_open(
     qtbot.addWidget(dlg)
     dlg._callsign.setText("ka?rg")
     dlg.accept()
-    assert warned == ["Callsign not finished"] and not saved
+    assert warned == ["Incomplete callsign"] and not saved
     assert dlg._callsign.selectedText() == "?"
     dlg._callsign.setText("KA0RG")
     dlg.accept()

@@ -313,7 +313,7 @@ def test_a_clicked_call_becomes_tocall(window: MainWindow) -> None:
 def test_a_call_with_unsure_characters_goes_to_tocall_marked(window: MainWindow) -> None:
     window._rx_panel.call_clicked.emit("KA?RG")
     assert window._tx_panel.get_qso_state().tocall == "KA?RG"
-    assert "fix each ?" in window.statusBar().currentMessage()
+    assert "Replace each ?" in window.statusBar().currentMessage()
     assert "f0b43c" in window._tx_panel._qso_widget._tocall.styleSheet()
     window._tx_panel._qso_widget._tocall.setText("KA0RG")
     assert window._tx_panel._qso_widget._tocall.styleSheet() == ""
