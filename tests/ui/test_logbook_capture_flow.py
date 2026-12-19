@@ -500,3 +500,32 @@ class TestOfflineDecodeStamping:
         assert q.frequency_hz == 7_171_000
         assert abs(q.time_utc - datetime.now(UTC)) < timedelta(seconds=5)
         window._capture_context[0].reject()
+
+
+class TestUnsureCallsign:
+    """A call with a "?" from the text reader is never logged as is."""
+
+    def test_auto_log_opens_the_form_instead(
+        self, qtbot, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, patched_audio
+    ) -> None:
+        window = _make_window(qtbot, monkeypatch, tmp_path, auto_log_qsos=True)
+        window._tx_panel._qso_widget._tocall.setText("KA?RG")
+        window._on_tx_image_prepared(_rx_image(), Mode.SCOTTIE_S1)
+        window._on_tx_complete()
+        assert window._capture_context is not None
+        dlg = window._capture_context[0]
+        assert dlg._callsign.text() == "KA?RG"
+        assert not (tmp_path / "logbook.db").exists()
+        dlg.reject()
+
+    def test_external_log_refuses_it(
+        self, qtbot, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, patched_audio
+    ) -> None:
+        sent: list = []
+        monkeypatch.setattr("open_sstv.ui.main_window.UdpQsoLogger.log_qso",
+                            lambda self, *a: sent.append(a))
+        window = _make_window(qtbot, monkeypatch, tmp_path)
+        window._tx_panel._qso_widget._tocall.setText("KA?RG")
+        window._on_udp_log_requested()
+        assert not sent
+        assert "?" in window.statusBar().currentMessage()

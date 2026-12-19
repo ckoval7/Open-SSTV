@@ -260,3 +260,12 @@ class TestSaveAndImport:
         b = QSO(direction="RX", time_utc=t, mode="Martin M1")
         added, skipped = coord.import_qsos([a, b])
         assert (added, skipped) == (2, 0)
+
+
+def test_a_callsign_with_unsure_characters_is_not_logged(tmp_path: Path) -> None:
+    from open_sstv.logbook.coordinator import UnsureCallsignError  # noqa: PLC0415
+
+    coord = _coordinator(tmp_path)
+    with pytest.raises(UnsureCallsignError):
+        coord.save_draft(_q("KA?RG"))
+    assert coord.save_draft(_q("KA0RG")).callsign == "KA0RG"

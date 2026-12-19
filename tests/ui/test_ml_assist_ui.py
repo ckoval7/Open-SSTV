@@ -308,3 +308,25 @@ def test_text_worker_answers_with_the_key(qapp) -> None:
 def test_a_clicked_call_becomes_tocall(window: MainWindow) -> None:
     window._rx_panel.call_clicked.emit("W1XYZ")
     assert window._tx_panel.get_qso_state().tocall == "W1XYZ"
+
+
+def test_a_call_with_unsure_characters_goes_to_tocall_marked(window: MainWindow) -> None:
+    window._rx_panel.call_clicked.emit("KA?RG")
+    assert window._tx_panel.get_qso_state().tocall == "KA?RG"
+    assert "fix each ?" in window.statusBar().currentMessage()
+    assert "f0b43c" in window._tx_panel._qso_widget._tocall.styleSheet()
+    window._tx_panel._qso_widget._tocall.setText("KA0RG")
+    assert window._tx_panel._qso_widget._tocall.styleSheet() == ""
+
+
+def test_an_unsure_call_in_the_read_line_is_a_link(qtbot) -> None:
+    panel = RxPanel()
+    qtbot.addWidget(panel)
+    sure, unsure = 0.95, 0.4
+    read = textnet.TextRead("DE KA0RC", (20, 100, 160, 124), 0.7, -1.0, 1.0, 0.3, None,
+                            (sure, sure, 1.0, sure, sure, unsure, sure, unsure))
+    key = panel._gallery.add_image(_image(), Mode.MARTIN_M2)
+    panel.set_picture_text(key, PictureText((read,)), None)
+    panel._set_preview_key(key)
+    assert 'href="call:KA?R?"' in panel._read_label.text()
+    assert panel.call_at(130, 110) == "KA?R?"

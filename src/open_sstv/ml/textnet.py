@@ -54,6 +54,14 @@ CONFIDENT = 0.9
 #: detector boxed, read as "73" or "RON". Every confident read of four or
 #: more characters was on a real line.
 MIN_CONFIDENT_CHARS = 4
+#: A character scoring below this (``char_confidence``) is shown as "?".
+#: On validation reads, characters at or above it were right 97.5 % of
+#: the time, and it kept 83 % of the right ones.
+SURE_CHAR = 0.7
+#: A line that is not confident is still shown, with its unsure
+#: characters marked, when at least ``MIN_CONFIDENT_CHARS`` of its
+#: characters and this share of them are sure.
+SHOW_SHARE = 0.6
 #: A station-ID call may replace a word within this many edits of it ...
 ID_EDITS = 2
 #: ... when the picture supports the call to within this many nats of the
@@ -75,6 +83,7 @@ class TextRead:
     grammar: float  # callsign.score of the reading
     weakest: float  # lowest probability among the characters on the best path, 0–1
     id_match: str | None = None  # a station-ID callsign this line agrees with
+    chars: tuple[float, ...] = ()  # each character's probability (``char_confidence``)
 
     @property
     def confident(self) -> bool:
@@ -87,6 +96,29 @@ class TextRead:
             return True
         return (self.confidence >= CONFIDENT
                 and len(self.text.replace(" ", "")) >= MIN_CONFIDENT_CHARS)
+
+    @property
+    def marked(self) -> str:
+        """The reading with each character below ``SURE_CHAR`` replaced by "?".
+
+        A confident line is shown as read: on validation, its characters
+        below ``SURE_CHAR`` were still right 90 % of the time, against 46 %
+        in other lines.
+        """
+        if self.confident or len(self.chars) != len(self.text):
+            return self.text
+        return "".join(c if c == " " or p >= SURE_CHAR else "?"
+                       for c, p in zip(self.text, self.chars, strict=True))
+
+    @property
+    def shown(self) -> bool:
+        """True for a confident line, or one with enough sure characters to
+        show with the rest marked (``marked``)."""
+        if self.confident:
+            return True
+        letters = [p for c, p in zip(self.text, self.chars, strict=False) if c != " "]
+        sure = sum(p >= SURE_CHAR for p in letters)
+        return bool(letters) and sure >= MIN_CONFIDENT_CHARS and sure >= SHOW_SHARE * len(letters)
 
 
 def encode_label(text: str) -> list[int]:
@@ -315,6 +347,45 @@ def ctc_log_likelihood(logp: NDArray, text: str) -> float:
     return float(np.logaddexp(alpha[-1], alpha[-2]) if n > 1 else alpha[-1])
 
 
+def char_confidence(logp: NDArray, text: str, *, rivals: int = 4,
+                    skip_above: float = 0.99) -> tuple[float, ...]:
+    """The probability of each character of ``text``, against its likely rivals.
+
+    For each non-space character, the reading is compared with the same
+    text where that character is swapped for one of the ``rivals`` classes
+    the columns under it rate highest, or dropped: ``p = 1 / (1 + Σ
+    exp(ll_rival - ll))``. A character whose own column peak is above
+    ``skip_above`` scores that peak without the comparison. Spaces score
+    1. Empty when ``text`` cannot be aligned to ``logp``.
+    """
+    spans = align(logp, text)
+    if len(spans) != len(text):
+        return ()
+    base = ctc_log_likelihood(logp, text)
+    out = []
+    for i, (ch, (a, b)) in enumerate(zip(text, spans, strict=True)):
+        if ch == " ":
+            out.append(1.0)
+            continue
+        k = CHARSET.index(ch) + 1
+        cols = logp[a : b + 1]
+        peak = float(np.exp(cols[:, k].max()))
+        if peak >= skip_above:
+            out.append(peak)
+            continue
+        best = cols.max(axis=0)
+        best[[0, k]] = -np.inf
+        alts = [CHARSET[j - 1] for j in np.argsort(best)[::-1][:rivals] if best[j] > -np.inf]
+        total = 0.0
+        for alt in [*alts, ""]:
+            variant = text[:i] + alt + text[i + 1 :]
+            if not variant.strip():
+                continue
+            total += math.exp(min(50.0, ctc_log_likelihood(logp, variant) - base))
+        out.append(1.0 / (1.0 + total))
+    return tuple(out)
+
+
 def align(logp: NDArray, text: str) -> list[tuple[int, int]]:
     """Where each character of ``text`` sits: its first and last column on
     the most likely CTC path that spells ``text`` (Viterbi). Empty when
@@ -470,10 +541,25 @@ def read_line(rgb: NDArray, box: tuple[int, int, int, int],
         if narrow is not None:
             logp = read_logits(rec, crop_line(rgb, narrow))
             lp = ctc_log_likelihood(logp, match)
+            # The station ID vouches for every character of its call.
             return TextRead(match, narrow, float(math.exp(lp / len(match))), float(lp),
-                            float(callsign.score(match)), weakest(logp), match)
+                            float(callsign.score(match)), weakest(logp), match,
+                            (1.0,) * len(match))
+    chars = char_confidence(logp, text) if text else ()
+    if match is not None and chars:
+        chars = _vouch(text, chars, match)
     return TextRead(text, tuple(int(v) for v in box), float(math.exp(lp / n)), float(lp), float(g),
-                    weakest(logp), match)
+                    weakest(logp), match, chars)
+
+
+def _vouch(text: str, chars: tuple[float, ...], call: str) -> tuple[float, ...]:
+    """``chars`` with the word ``call`` of ``text`` set sure: a station ID read it."""
+    out, pos = list(chars), 0
+    for w in text.split(" "):
+        if w == call:
+            out[pos : pos + len(w)] = [1.0] * len(w)
+        pos += len(w) + 1
+    return tuple(out)
 
 
 def _call_box(rgb: NDArray, box: tuple[int, int, int, int], logp: NDArray, text: str,
@@ -540,6 +626,7 @@ def legibility(reads: list[TextRead]) -> float:
 
 __all__ = [
     "CHARSET", "CONFIDENT", "MIN_CONFIDENT_CHARS", "CROP_H", "ID_EDITS", "ID_MARGIN", "N_CLASSES",
+    "SHOW_SHARE", "SURE_CHAR", "char_confidence",
     "TextRead", "align", "apply_ids", "beam_search", "boxes_from_map", "crop_line",
     "ctc_log_likelihood", "detect_map",
     "encode_label", "greedy", "label_ok", "legibility", "load_weights", "merge_boxes", "read_line",

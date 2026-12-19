@@ -44,3 +44,24 @@ def test_repairs_fix_confusable_characters() -> None:
 
 def test_score_prefers_ham_text_over_noise() -> None:
     assert score("CQ DE K1FRA") > score("MERRY CHRISTMAS") > score("#7! %%")
+
+
+def test_a_call_with_unsure_characters_still_counts() -> None:
+    from open_sstv.core.callsign import has_unsure, is_partial_callsign
+
+    assert is_partial_callsign("KS?OT") is False  # no sure digit: any word fits
+    assert is_partial_callsign("K?4ABC")
+    assert is_partial_callsign("KA?R?", anchored=True)
+    assert not is_partial_callsign("KA?R?")
+    assert not is_partial_callsign("????A", anchored=True)  # more than half unsure
+    assert not is_partial_callsign("K3ABC")  # nothing marked: not partial
+    assert has_unsure("KA?RG") and not has_unsure("KA0RG")
+
+
+def test_call_words_take_marked_calls_where_a_call_goes() -> None:
+    from open_sstv.core.callsign import call_words
+
+    assert call_words("DE KA?R?") == [(3, "KA?R?")]
+    assert call_words("W1AW DE K?ABC") == [(0, "W1AW"), (8, "K?ABC")]
+    assert call_words("? KS4OT J?MMY") == [(2, "KS4OT")]
+    assert call_words("OP: ??N") == []

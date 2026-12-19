@@ -74,6 +74,14 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   saving. Turn it off with
   **Read text on received images** (Settings → Audio → Receive).
   `open-sstv-decode --read-text` prints the lines it reads.
+- **Unsure characters are marked.** A line the reader is less sure of
+  is now shown when most of its characters are clear, with a **?** for
+  each character it couldn't read, outlined in amber. A callsign with a
+  **?** can be clicked into ToCall, which stays outlined in amber until
+  you fix it. A contact can't be logged while its callsign has a **?**:
+  the Log QSO dialog won't save, silent logging opens the dialog instead,
+  and External Log refuses. `open-sstv-decode --read-text` prints these
+  lines too, marked.
 - **Steer line timing in Decode Audio** (Settings → Audio → Receive, off
   by default; `open-sstv-decode --deep --steer`). A small model trained on
   HF channels moves each line's start to where the picture lines up best,

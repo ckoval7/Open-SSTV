@@ -183,11 +183,12 @@ def _print_text(image: object, path: Path, station_ids: object) -> None:
         print("sstv-app-decode: text reading unavailable (model weights missing)",
               file=sys.stderr)
         return
-    for r in reads.confident:
+    for r in reads.shown:
         note = f", matches the {r.id_match} station ID" if r.id_match else ""
-        print(f"sstv-app-decode: text on {path.name}: \"{r.text}\" "
-              f"(confidence {r.confidence:.2f}{note})")
-    if not reads.confident:
+        unsure = "" if r.confident else ", ? marks unsure characters"
+        print(f"sstv-app-decode: text on {path.name}: \"{r.marked}\" "
+              f"(confidence {r.confidence:.2f}{note}{unsure})")
+    if not reads.shown:
         print(f"sstv-app-decode: no text read with confidence on {path.name}")
 
 

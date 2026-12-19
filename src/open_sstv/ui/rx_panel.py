@@ -165,7 +165,10 @@ class RxPanel(QWidget):
         )
         self._read_label.setOpenExternalLinks(False)
         self._read_label.linkActivated.connect(self._on_call_link)
-        self._read_label.setToolTip("Click a callsign to put it in ToCall")
+        self._read_label.setToolTip(
+            "Click a callsign to put it in ToCall. A ? marks a character the\n"
+            "reader was unsure of: fix it in ToCall before logging the contact."
+        )
         self._read_label.setVisible(False)
         layout.addWidget(self._read_label)
 
@@ -369,7 +372,7 @@ class RxPanel(QWidget):
         parts = []
         if id_call:
             parts.append(f"Station ID: <b>{_call_link(id_call)}</b>")
-        lines = [r.text for r in getattr(text, "confident", ())]
+        lines = [r.marked for r in getattr(text, "shown", ())]
         if lines:
             parts.append("Text: " + " · ".join(_link_calls(t) for t in lines))
         self._read_label.setText(" &nbsp;·&nbsp; ".join(parts))
@@ -390,7 +393,7 @@ class RxPanel(QWidget):
             return
         # v0.6.14 audit: scale at device pixels so HiDPI isn't blurry.
         scaled = scaled_pixmap_for(self._preview_source, self._preview)
-        reads = getattr(self._preview_text, "confident", ())
+        reads = getattr(self._preview_text, "shown", ())
         if reads:
             _outline_text(scaled, self._preview_source.width(), reads)
         self._preview.setPixmap(scaled)
@@ -415,10 +418,10 @@ class RxPanel(QWidget):
 
     def call_at(self, x: float, y: float) -> str | None:
         """The callsign read at image pixel ``(x, y)`` on the preview, if any."""
-        for r in getattr(self._preview_text, "confident", ()):
+        for r in getattr(self._preview_text, "shown", ()):
             bx0, by0, bx1, by1 = r.box
             if bx0 <= x < bx1 and by0 <= y < by1:
-                return _call_in(r.text, (x - bx0) / max(1, bx1 - bx0))
+                return _call_in(r.marked, (x - bx0) / max(1, bx1 - bx0))
         return None
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802 — Qt API
@@ -430,7 +433,8 @@ class RxPanel(QWidget):
             if event.type() == QEvent.Type.MouseMove:
                 if call:
                     self._preview.setCursor(Qt.CursorShape.PointingHandCursor)
-                    self._preview.setToolTip(f"Click to set ToCall to {call}")
+                    fix = " (fix each ? before logging)" if "?" in call else ""
+                    self._preview.setToolTip(f"Click to set ToCall to {call}{fix}")
                 else:
                     self._preview.unsetCursor()
                     self._preview.setToolTip("")
@@ -507,11 +511,15 @@ def _call_link(call: str) -> str:
 
 
 def _link_calls(text: str) -> str:
-    """``text`` as HTML, each callsign in it a ``call:`` link."""
+    """``text`` as HTML, each callsign in it (``callsign.call_words``) a ``call:`` link."""
     from open_sstv.core import callsign  # noqa: PLC0415
 
-    return " ".join(_call_link(w) if callsign.is_callsign(w) else _html_escape(w)
-                    for w in text.split())
+    calls = {pos for pos, _ in callsign.call_words(text)}
+    out, pos = [], 0
+    for w in text.split(" "):
+        out.append(_call_link(w) if pos in calls else _html_escape(w))
+        pos += len(w) + 1
+    return " ".join(out)
 
 
 def _call_in(text: str, frac: float) -> str | None:
@@ -519,15 +527,9 @@ def _call_in(text: str, frac: float) -> str | None:
     at its right), by character position; ``None`` when it has none."""
     from open_sstv.core import callsign  # noqa: PLC0415
 
-    best: tuple[float, str] | None = None
-    pos = 0
-    for w in text.split(" "):
-        if w and callsign.is_callsign(w):
-            mid = (pos + len(w) / 2) / max(1, len(text))
-            if best is None or abs(mid - frac) < best[0]:
-                best = (abs(mid - frac), w)
-        pos += len(w) + 1
-    return best[1] if best else None
+    n = max(1, len(text))
+    found = [(abs((pos + len(w) / 2) / n - frac), w) for pos, w in callsign.call_words(text)]
+    return min(found)[1] if found else None
 
 
 def _outline_text(pixmap: QPixmap, source_width: int, reads: object) -> None:
@@ -549,17 +551,20 @@ def _outline_text(pixmap: QPixmap, source_width: int, reads: object) -> None:
         font.setBold(True)
         painter.setFont(font)
         metrics = painter.fontMetrics()
-        colour = QColor(80, 220, 120)
+        sure, unsure = QColor(80, 220, 120), QColor(240, 180, 60)
         for r in reads:  # type: ignore[attr-defined]
+            label = getattr(r, "marked", r.text)
+            # Amber for a line with characters the reader was unsure of.
+            colour = unsure if "?" in label else sure
             x0, y0, x1, y1 = (v * k for v in r.box)
             painter.setPen(QPen(colour, max(1.0, 1.5 * dpr)))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(round(x0), round(y0), round(x1 - x0), round(y1 - y0))
-            tag_w = metrics.horizontalAdvance(r.text) + round(6 * dpr)
+            tag_w = metrics.horizontalAdvance(label) + round(6 * dpr)
             tag_h = metrics.height() + round(2 * dpr)
             ty = round(y0) - tag_h if y0 >= tag_h else round(y1)
             painter.fillRect(round(x0), ty, tag_w, tag_h, QColor(0, 0, 0, 170))
             painter.setPen(colour)
-            painter.drawText(round(x0 + 3 * dpr), ty + metrics.ascent() + round(dpr), r.text)
+            painter.drawText(round(x0 + 3 * dpr), ty + metrics.ascent() + round(dpr), label)
     finally:
         painter.end()

@@ -150,3 +150,21 @@ class TestThumbnail:
         dlg = LogQsoDialog(_draft(image_path=None))
         qtbot.addWidget(dlg)
         assert dlg._thumb.text() == "No image"
+
+
+def test_a_callsign_with_unsure_characters_keeps_the_form_open(
+    qtbot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved: list = []
+    warned: list = []
+    monkeypatch.setattr("open_sstv.ui.log_qso_dialog.QMessageBox.warning",
+                        lambda *a, **k: warned.append(a[1]))
+    dlg = LogQsoDialog(_draft(), on_save=saved.append)
+    qtbot.addWidget(dlg)
+    dlg._callsign.setText("ka?rg")
+    dlg.accept()
+    assert warned == ["Callsign not finished"] and not saved
+    assert dlg._callsign.selectedText() == "?"
+    dlg._callsign.setText("KA0RG")
+    dlg.accept()
+    assert [q.callsign for q in saved] == ["KA0RG"]

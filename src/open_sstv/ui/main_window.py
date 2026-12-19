@@ -156,6 +156,7 @@ from open_sstv.audio.pipewire_route import PipeWireSink, find_pipewire_sink_by_n
 from open_sstv.audio.tci_input_stream import TciInputStreamWorker
 from open_sstv.config.schema import AppConfig
 from open_sstv.config.store import last_corrupt_backup, load_config, save_config
+from open_sstv.core import callsign
 from open_sstv.core.modes import Mode
 from open_sstv.fsutil import atomic_write_bytes
 from open_sstv.logbook import QSO, LogbookCoordinator, QsoLoggingError, UdpQsoLogger
@@ -1768,16 +1769,21 @@ class MainWindow(QMainWindow):
         "SSTV", so loggers never got the SUBMODE).
         """
         qso_state = self._tx_panel.get_qso_state()
-        callsign = qso_state.tocall.strip().upper()
-        if not callsign:
+        call = qso_state.tocall.strip().upper()
+        if not call:
             self.statusBar().showMessage(
                 "UDP log: enter a ToCall on the QSO bar first", 5000
+            )
+            return
+        if callsign.has_unsure(call):
+            self.statusBar().showMessage(
+                f"UDP log: fix each ? in ToCall {call} first", 8000
             )
             return
         rst_received, qth, grid = self._tx_panel.get_contact_fields()
         qso = QSO(
             direction="TX",
-            callsign=callsign,
+            callsign=call,
             time_utc=datetime.datetime.now(datetime.UTC),
             mode=mode_display_name(self._tx_panel.selected_mode()),
             frequency_hz=self._last_rig_freq_hz,
@@ -1882,7 +1888,17 @@ class MainWindow(QMainWindow):
             self._capture_context is not None
             and self._capture_context[0].isVisible()
         )
-        if self._logbook_coordinator.auto_log or (dialog_busy and draft_when_busy):
+        # A call with a "?" from the text reader is never logged silently:
+        # the form opens so the operator can fix it.
+        unsure = callsign.has_unsure(draft.callsign or "")
+        if unsure and dialog_busy:
+            self.statusBar().showMessage(
+                f"Not logged: fix each ? in {draft.callsign}, then log it", 8000
+            )
+            return
+        if not unsure and (
+            self._logbook_coordinator.auto_log or (dialog_busy and draft_when_busy)
+        ):
             # Audit #2: the silent paths must persist the picture too.
             # Without this, an auto-logged or busy-drafted QSO keeps a
             # path-less row and the image is lost — TX images
@@ -2053,7 +2069,12 @@ class MainWindow(QMainWindow):
     def _on_call_clicked(self, call: str) -> None:
         """A call read on a received picture was clicked: set it as ToCall."""
         self._tx_panel.set_tocall(call)
-        self.statusBar().showMessage(f"ToCall set to {call}", 4000)
+        if callsign.has_unsure(call):
+            self.statusBar().showMessage(
+                f"ToCall set to {call}: fix each ? before logging the contact", 8000
+            )
+        else:
+            self.statusBar().showMessage(f"ToCall set to {call}", 4000)
 
     @Slot(object, object)
     def _on_gallery_log_qso(self, image: object, mode: object, key: int = -1) -> None:

@@ -61,6 +61,54 @@ def is_callsign(token: str) -> bool:
     return sum(c.isdigit() for c in base) <= 3
 
 
+def is_partial_callsign(token: str, *, anchored: bool = False) -> bool:
+    """True when ``token`` has unsure characters marked "?" (at most half of
+    it) and some letter or digit in their place makes it a callsign.
+
+    A sure digit must remain (every call has one; with the digit unsure,
+    any word fits), unless ``anchored``: the word stands where a call
+    goes, after CQ or next to DE (``call_words``).
+    """
+    t = normalize(token)
+    k = t.count("?")
+    if k == 0 or 2 * k > len(t) or k > 4:
+        return False
+    if not anchored and not any(c.isdigit() for c in t):
+        return False
+    for fill in range(2**k):
+        out, bit = [], 0
+        for c in t:
+            if c == "?":
+                out.append("0" if fill >> bit & 1 else "A")
+                bit += 1
+            else:
+                out.append(c)
+        if is_callsign("".join(out)):
+            return True
+    return False
+
+
+def call_words(text: str) -> list[tuple[int, str]]:
+    """``(character offset, word)`` for each callsign in ``text``, including
+    ones with unsure characters marked "?" (``is_partial_callsign``)."""
+    words = text.split(" ")
+    out, pos = [], 0
+    for i, w in enumerate(words):
+        prev = normalize(words[i - 1]) if i else ""
+        nxt = normalize(words[i + 1]) if i + 1 < len(words) else ""
+        anchored = prev in ("DE", "CQ") or nxt == "DE"
+        if w and (is_callsign(w) or is_partial_callsign(w, anchored=anchored)):
+            out.append((pos, w))
+        pos += len(w) + 1
+    return out
+
+
+def has_unsure(call: str) -> bool:
+    """True when ``call`` still holds a "?" for a character the text reader
+    was unsure of: the operator must fix it before the contact is logged."""
+    return "?" in call
+
+
 @dataclass(frozen=True)
 class Token:
     text: str

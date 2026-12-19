@@ -67,3 +67,42 @@ def test_station_id_hints_reach_the_reader(monkeypatch: pytest.MonkeyPatch) -> N
 def test_no_weights_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("open_sstv.ml.textnet.load_weights", lambda: None)
     assert read_picture_text(np.zeros((8, 8, 3), np.uint8)) is None
+
+
+def _doubtful(text: str, chars: tuple[float, ...]) -> textnet.TextRead:
+    return textnet.TextRead(text, (0, 0, 10, 10), 0.7, -1.0, 1.0, 0.3, None, chars)
+
+
+def test_a_doubtful_line_shows_with_its_unsure_characters_marked() -> None:
+    sure, unsure = 0.95, 0.4
+    line = _doubtful("DE KA0RC", (sure, sure, 1.0, sure, sure, unsure, sure, unsure))
+    assert not line.confident and line.shown
+    assert line.marked == "DE KA?R?"
+    pt = PictureText((line,))
+    assert pt.summary() == "DE KA?R?"
+    # The sender is only taken from confident text.
+    assert pt.sender_call() is None
+
+
+def test_a_line_mostly_unsure_is_not_shown() -> None:
+    line = _doubtful("KN8 X", (0.9, 0.3, 0.3, 1.0, 0.2))
+    assert not line.shown
+    assert PictureText((line,)).summary() == ""
+
+
+def test_a_confident_line_is_shown_as_read() -> None:
+    line = textnet.TextRead("CQ DE K3ABC", (0, 0, 10, 10), 0.95, -1.0, 1.0, 0.5, None,
+                            (1.0,) * 10 + (0.5,))
+    assert line.marked == "CQ DE K3ABC"
+
+
+@needs_weights
+def test_character_confidence_is_high_on_clean_text() -> None:
+    img = Image.new("RGB", (320, 256), (40, 60, 90))
+    ImageDraw.Draw(img).text((20, 100), "73 DE W1XYZ", font=ImageFont.load_default(size=32),
+                             fill=(255, 255, 255))
+    det, rec = textnet.load_weights()
+    rgb = np.asarray(img)
+    r = textnet.read_text(rgb, (det, rec))[0]
+    assert len(r.chars) == len(r.text)
+    assert sum(p >= textnet.SURE_CHAR for p in r.chars) >= len(r.text) - 1

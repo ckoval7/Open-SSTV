@@ -1127,10 +1127,10 @@ class SettingsDialog(QDialog):
         self._read_text_check = QCheckBox("Read text on received images")
         self._read_text_check.setToolTip(
             "Finds and reads the text on each received image, such as\n"
-            "callsigns and reports. Lines it reads confidently are outlined\n"
-            "on the preview, listed with the image in the gallery, and\n"
-            "offered as the callsign when you log the QSO. Text it isn't\n"
-            "sure of is not shown.\n\n"
+            "callsigns and reports. Lines are outlined on the preview and\n"
+            "listed with the image in the gallery; a ? marks a character it\n"
+            "couldn't read. A callsign read with confidence is offered when\n"
+            "you log the QSO; one with a ? must be fixed before logging.\n\n"
             "On by default."
         )
         self._read_text_check.setChecked(self._config.rx_read_text)

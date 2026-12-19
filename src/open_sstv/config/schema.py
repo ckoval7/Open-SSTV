@@ -221,9 +221,9 @@ class AppConfig:
     # the timing fixed during live reception. Off by default.
     apply_final_slant_correction: bool = False
     # ML assist (``open_sstv.ml``). ``rx_read_text`` reads the text on each
-    # received picture (TextNet, ~0.2 s): confident lines are outlined on the
-    # preview, shown in the gallery and offered as the callsign in the log
-    # form. ``rx_ml_steer`` lets LineNet nudge line timing when Decode Audio
+    # received picture (TextNet, ~0.2 s): lines are outlined on the preview
+    # and shown in the gallery, unsure characters as "?"; a confident call
+    # is offered as the callsign in the log form. ``rx_ml_steer`` lets LineNet nudge line timing when Decode Audio
     # searches a recording; it helps most on multipath and is off by default.
     rx_read_text: bool = True
     rx_ml_steer: bool = False

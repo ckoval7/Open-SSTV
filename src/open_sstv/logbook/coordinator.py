@@ -35,6 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from open_sstv.core import callsign
 from open_sstv.logbook.adif import mode_to_submode
 from open_sstv.logbook.model import QSO, StationInfo
 from open_sstv.logbook.store import LogbookStore, default_db_path
@@ -75,6 +76,15 @@ MODE_DISPLAY_NAMES: dict[str, str] = {
     "pasokon_p5": "Pasokon P5",
     "pasokon_p7": "Pasokon P7",
 }
+
+
+class UnsureCallsignError(ValueError):
+    """A QSO's callsign holds a "?" the text reader could not read."""
+
+    def __init__(self, call: str) -> None:
+        super().__init__(f"Fix the callsign {call}: each ? is a character the text reader "
+                         "was unsure of")
+        self.call = call
 
 
 def mode_display_name(mode: object) -> str:
@@ -249,7 +259,13 @@ class LogbookCoordinator:
     # -- persistence ------------------------------------------------------
 
     def save_draft(self, qso: QSO) -> QSO:
-        """Insert *qso* and return the stored row (id/timestamps filled)."""
+        """Insert *qso* and return the stored row (id/timestamps filled).
+
+        Raises ``UnsureCallsignError`` when the callsign still holds a "?"
+        from the text reader: the operator must fix it first.
+        """
+        if callsign.has_unsure(qso.callsign or ""):
+            raise UnsureCallsignError(qso.callsign)
         return self.store.insert(qso)
 
     def import_qsos(self, qsos: Iterable[QSO]) -> tuple[int, int]:
@@ -288,6 +304,7 @@ class LogbookCoordinator:
 __all__ = [
     "MODE_DISPLAY_NAMES",
     "LogbookCoordinator",
+    "UnsureCallsignError",
     "mode_display_name",
     "qso_dedupe_key",
 ]

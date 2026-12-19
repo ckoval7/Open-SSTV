@@ -35,6 +35,13 @@ class PictureText:
         return tuple(r for r in self.reads if r.confident)
 
     @property
+    def shown(self) -> tuple[TextRead, ...]:
+        """The lines to show: the confident ones, and doubtful ones with
+        enough sure characters (``TextRead.shown``). Show each as
+        ``TextRead.marked``, its unsure characters as "?"."""
+        return tuple(r for r in self.reads if r.shown)
+
+    @property
     def calls(self) -> tuple[str, ...]:
         """The distinct callsigns in the confident lines, in reading order."""
         out: list[str] = []
@@ -62,8 +69,9 @@ class PictureText:
         return others[0] if len(others) == 1 else None
 
     def summary(self) -> str:
-        """The confident lines joined with `` · `` (empty when there are none)."""
-        return " · ".join(r.text for r in self.confident)
+        """The shown lines, unsure characters as "?", joined with `` · ``
+        (empty when there are none)."""
+        return " · ".join(r.marked for r in self.shown)
 
 
 def read_picture_text(image: object,

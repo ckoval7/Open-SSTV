@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from open_sstv.core import callsign
 from open_sstv.ui.utils import pil_to_pixmap
 
 if TYPE_CHECKING:
@@ -283,6 +284,17 @@ class LogQsoDialog(QDialog):
                 )
                 self._save_and_new = False
                 return
+        call = self._callsign.text().strip()
+        if callsign.has_unsure(call):
+            QMessageBox.warning(
+                self, "Callsign not finished",
+                f"{call.upper()} still has a ? where the text reader was unsure of a "
+                "character. Type the right character before saving.",
+            )
+            self._callsign.setFocus()
+            self._callsign.setSelection(call.index("?"), 1)
+            self._save_and_new = False
+            return
         if self._on_save is not None:
             try:
                 self._on_save(self.result_qso())

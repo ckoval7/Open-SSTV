@@ -181,12 +181,14 @@ sstv-app-decode: station ID at 25.5 s: W1XYZ (FSK ID)
 An ID it doesn't trust ends in ", unconfirmed", for example
 `K3ABC (FSK ID, unconfirmed)`. Use `-q` to hide these lines.
 
-`--read-text` prints the text it reads with confidence on each image (see
-[Text on Received Images](#76-text-on-received-images)). With `--deep`,
-the station ID helps it read the callsign:
+`--read-text` prints the text it reads on each image (see
+[Text on Received Images](#76-text-on-received-images)). A line it is
+unsure of is printed with a ? for each character it couldn't read. With
+`--deep`, the station ID helps it read the callsign:
 
 ```
 sstv-app-decode: text on out.png: "CQ DE K3ABC" (confidence 0.94)
+sstv-app-decode: text on out.png: "DE KA?R?" (confidence 0.68, ? marks unsure characters)
 ```
 
 `--steer` (with `--deep`) lets a small model trained on HF channels adjust
@@ -357,27 +359,40 @@ callsign.
 ### 7.6 Text on Received Images
 
 Open-SSTV reads the text on each received image, such as callsigns,
-reports and names. It shows only lines it reads with confidence:
+reports and names:
 
-- Each line is outlined in green on the preview, with the text it read
-  above it. The outline is drawn on the preview only; saved images are
-  unchanged.
-- The lines are listed under the preview, after the station ID if there
-  is one.
+- A line it reads with confidence is outlined in green on the preview,
+  with the text above it.
+- A line it is less sure of is still shown when most of its characters
+  are clear. Each character it couldn't read is shown as **?**, and the
+  line is outlined in amber. For example, a weak picture that says
+  "De KA0RG" can show as `DE KA?R?`.
+- The outlines are drawn on the preview only; saved images are
+  unchanged. The lines are also listed under the preview, after the
+  station ID if there is one.
 - Click a callsign, in an outline on the preview or in the list under it,
-  to put it in **ToCall** in the QSO panel.
-- When the text makes the sender clear, the callsign is offered in the
-  **Log QSO** dialog: the callsign after "DE", or else the only callsign
-  on the image other than yours. A station ID replaces a callsign offered
-  from the text, but nothing replaces a callsign you typed.
+  to put it in **ToCall** in the QSO panel. A callsign with a **?** goes
+  in as it is: ToCall is outlined in amber until you type the missing
+  characters.
+- When the confident text makes the sender clear, the callsign is offered
+  in the **Log QSO** dialog: the callsign after "DE", or else the only
+  callsign on the image other than yours. A callsign with a **?** is
+  never offered. A station ID replaces a callsign offered from the text,
+  but nothing replaces a callsign you typed.
 
-Text it isn't sure of is not shown, and neither is text of fewer than four
-characters (small marks often read as "73"). A station ID confirms only
-its own callsign: on a line it is otherwise unsure of, only that callsign
-is shown. Even so, about one confident
-line in nine is misread, so check the callsign before you save the log
-entry. Reading takes about a fifth of a second per image. To turn it off,
-clear **Read text on received images** in **Settings → Audio → Receive**.
+A contact whose callsign still has a **?** can't be logged. The **Log
+QSO** dialog won't save until you fix it, **Log QSOs silently** opens the
+dialog instead of saving, and **External Log** refuses to send it. Fix
+the callsign in ToCall before you transmit too: templates put ToCall on
+the picture you send.
+
+Text of fewer than four characters is not shown (small marks often read
+as "73"). A station ID confirms only its own callsign: on a line it is
+otherwise unsure of, only that callsign is shown. Even so, about one
+confident line in nine is misread, so check the callsign before you save
+the log entry. Reading takes about a fifth of a second per image. To turn
+it off, clear **Read text on received images** in **Settings → Audio →
+Receive**.
 
 ---
 

@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from open_sstv.core import callsign
 from open_sstv.templates.model import QSOState
 from open_sstv.ui.log_qso_dialog import GRID_MAX_LEN, install_uppercase
 
@@ -103,6 +104,7 @@ class QSOStateWidget(QWidget):
         self._tocall.setMaximumWidth(100)
         install_uppercase(self._tocall)
         self._tocall.textChanged.connect(self._on_field_changed)
+        self._tocall.textChanged.connect(self._mark_unsure)
         row1.addWidget(self._tocall)
 
         self._serial_label = QLabel()
@@ -284,6 +286,19 @@ class QSOStateWidget(QWidget):
     @Slot(str)
     def _on_field_changed(self, _text: str = "") -> None:
         self._debounce.start()
+
+    @Slot(str)
+    def _mark_unsure(self, text: str) -> None:
+        """Outline ToCall in amber while it holds a "?" from the text reader."""
+        if callsign.has_unsure(text):
+            self._tocall.setStyleSheet("QLineEdit { border: 2px solid #f0b43c; }")
+            self._tocall.setToolTip(
+                "Each ? is a character the text reader was unsure of. Fix it before "
+                "logging, and before sending a picture that shows ToCall."
+            )
+        else:
+            self._tocall.setStyleSheet("")
+            self._tocall.setToolTip("")
 
     @Slot()
     def _emit_state(self) -> None:
