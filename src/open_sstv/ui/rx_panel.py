@@ -41,7 +41,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -79,6 +79,9 @@ class RxPanel(QWidget):
     #: v0.4: relay of the gallery's *Log QSO…* context action.
     #: MainWindow builds the draft and opens the capture dialog.
     log_qso_requested = Signal(object, object, int)  # (PIL.Image, Mode, gallery key)
+    #: The user clicked a callsign read on the preview or in the line under
+    #: it: the call to put in the QSO panel's ToCall.
+    call_clicked = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -147,13 +150,22 @@ class RxPanel(QWidget):
             "QLabel { border: 1px solid palette(mid); }"
         )
         layout.addWidget(self._preview, stretch=1)
+        # A click on a call read on the preview sets ToCall.
+        self._preview.setMouseTracking(True)
+        self._preview.installEventFilter(self)
 
         # --- Station ID and text read on the image in the preview ---
+        # Each callsign is a link: clicking it sets ToCall.
         self._read_label = QLabel("")
         self._read_label.setWordWrap(True)
+        self._read_label.setTextFormat(Qt.TextFormat.RichText)
         self._read_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.LinksAccessibleByMouse
         )
+        self._read_label.setOpenExternalLinks(False)
+        self._read_label.linkActivated.connect(self._on_call_link)
+        self._read_label.setToolTip("Click a callsign to put it in ToCall")
         self._read_label.setVisible(False)
         layout.addWidget(self._read_label)
 
@@ -356,10 +368,10 @@ class RxPanel(QWidget):
         id_call, _, text = self._gallery.info(self._preview_key)
         parts = []
         if id_call:
-            parts.append(f"Station ID: <b>{id_call}</b>")
-        summary = text.summary() if hasattr(text, "summary") else ""
-        if summary:
-            parts.append(f"Text: {_html_escape(summary)}")
+            parts.append(f"Station ID: <b>{_call_link(id_call)}</b>")
+        lines = [r.text for r in getattr(text, "confident", ())]
+        if lines:
+            parts.append("Text: " + " · ".join(_link_calls(t) for t in lines))
         self._read_label.setText(" &nbsp;·&nbsp; ".join(parts))
         self._read_label.setVisible(bool(parts))
 
@@ -382,6 +394,50 @@ class RxPanel(QWidget):
         if reads:
             _outline_text(scaled, self._preview_source.width(), reads)
         self._preview.setPixmap(scaled)
+
+    @Slot(str)
+    def _on_call_link(self, href: str) -> None:
+        if href.startswith("call:"):
+            self.call_clicked.emit(href[5:])
+
+    def _source_point(self, pos: QPoint) -> tuple[float, float] | None:
+        """A point on the preview label, in the shown image's pixels."""
+        pm = self._preview.pixmap()
+        if pm is None or pm.isNull() or self._preview_source is None:
+            return None
+        dpr = pm.devicePixelRatio() or 1.0
+        w, h = pm.width() / dpr, pm.height() / dpr
+        rect = self._preview.contentsRect()
+        x0 = rect.x() + (rect.width() - w) / 2
+        y0 = rect.y() + (rect.height() - h) / 2
+        k = self._preview_source.width() / w if w else 0.0
+        return (pos.x() - x0) * k, (pos.y() - y0) * k
+
+    def call_at(self, x: float, y: float) -> str | None:
+        """The callsign read at image pixel ``(x, y)`` on the preview, if any."""
+        for r in getattr(self._preview_text, "confident", ()):
+            bx0, by0, bx1, by1 = r.box
+            if bx0 <= x < bx1 and by0 <= y < by1:
+                return _call_in(r.text, (x - bx0) / max(1, bx1 - bx0))
+        return None
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 — Qt API
+        if obj is self._preview and event.type() in (
+            QEvent.Type.MouseMove, QEvent.Type.MouseButtonRelease
+        ):
+            pt = self._source_point(event.position().toPoint())
+            call = self.call_at(*pt) if pt is not None else None
+            if event.type() == QEvent.Type.MouseMove:
+                if call:
+                    self._preview.setCursor(Qt.CursorShape.PointingHandCursor)
+                    self._preview.setToolTip(f"Click to set ToCall to {call}")
+                else:
+                    self._preview.unsetCursor()
+                    self._preview.setToolTip("")
+            elif call and event.button() == Qt.MouseButton.LeftButton:
+                self.call_clicked.emit(call)
+                return True
+        return super().eventFilter(obj, event)
 
     @Slot(object, object)
     def _show_gallery_image(self, image: PILImage, mode: Mode) -> None:
@@ -444,6 +500,34 @@ __all__ = ["RxPanel"]
 
 def _html_escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _call_link(call: str) -> str:
+    return f'<a href="call:{_html_escape(call)}">{_html_escape(call)}</a>'
+
+
+def _link_calls(text: str) -> str:
+    """``text`` as HTML, each callsign in it a ``call:`` link."""
+    from open_sstv.core import callsign  # noqa: PLC0415
+
+    return " ".join(_call_link(w) if callsign.is_callsign(w) else _html_escape(w)
+                    for w in text.split())
+
+
+def _call_in(text: str, frac: float) -> str | None:
+    """The callsign in a read line nearest ``frac`` (0 at its left edge, 1
+    at its right), by character position; ``None`` when it has none."""
+    from open_sstv.core import callsign  # noqa: PLC0415
+
+    best: tuple[float, str] | None = None
+    pos = 0
+    for w in text.split(" "):
+        if w and callsign.is_callsign(w):
+            mid = (pos + len(w) / 2) / max(1, len(text))
+            if best is None or abs(mid - frac) < best[0]:
+                best = (abs(mid - frac), w)
+        pos += len(w) + 1
+    return best[1] if best else None
 
 
 def _outline_text(pixmap: QPixmap, source_width: int, reads: object) -> None:

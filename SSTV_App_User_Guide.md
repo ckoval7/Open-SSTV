@@ -364,13 +364,17 @@ reports and names. It shows only lines it reads with confidence:
   unchanged.
 - The lines are listed under the preview, after the station ID if there
   is one.
+- Click a callsign, in an outline on the preview or in the list under it,
+  to put it in **ToCall** in the QSO panel.
 - When the text makes the sender clear, the callsign is offered in the
   **Log QSO** dialog: the callsign after "DE", or else the only callsign
   on the image other than yours. A station ID replaces a callsign offered
   from the text, but nothing replaces a callsign you typed.
 
 Text it isn't sure of is not shown, and neither is text of fewer than four
-characters (small marks often read as "73"). Even so, about one confident
+characters (small marks often read as "73"). A station ID confirms only
+its own callsign: on a line it is otherwise unsure of, only that callsign
+is shown. Even so, about one confident
 line in nine is misread, so check the callsign before you save the log
 entry. Reading takes about a fifth of a second per image. To turn it off,
 clear **Read text on received images** in **Settings → Audio → Receive**.
@@ -1056,7 +1060,7 @@ open-sstv-decode recording.wav -o out.png --deep
 - Supply a WAV or FLAC file. The decoder mixes multiple channels to mono. FLAC requires `soundfile`.
 - Use `-o` or `--output` to set the filename. The extension sets the image format. If you omit it, the decoder saves a PNG in the `Open-SSTV` folder under your Pictures directory.
 - Use `--deep` to save up to 16 images, including partial images and those without a VIS header. Missing rows are black. With `-o out.png`, you get `out.png` for a single image or `out_1.png`, `out_2.png`, and so on in time order for multiple images.
-- Both `--deep` and Decode Audio in the app apply noise reduction to every image by default. Use `--deep --no-denoise` to turn it off and decode pixels as in live reception.
+- Both `--deep` and Decode Audio in the app apply noise reduction to every image by default. Use `--deep --no-denoise` to turn it off and decode pixels as in live reception. Noise reduction is tuned to keep colour and fine detail rather than to remove the most noise. In Martin and Scottie modes it also fixes a colour channel that is slightly out of alignment, and rebuilds one colour of a line that a static crash ruined.
 - Use `-q` or `--quiet` to suppress success messages.
 
 With `--deep`, each message lists the mode, the source (VIS or line sync), and the time of the first decoded sync pulse in seconds. A full image is marked `complete`. For a partial image, `lines 0–22 of 240` means the first 22 lines. Counting starts at zero and excludes the end index.

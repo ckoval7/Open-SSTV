@@ -315,6 +315,47 @@ def ctc_log_likelihood(logp: NDArray, text: str) -> float:
     return float(np.logaddexp(alpha[-1], alpha[-2]) if n > 1 else alpha[-1])
 
 
+def align(logp: NDArray, text: str) -> list[tuple[int, int]]:
+    """Where each character of ``text`` sits: its first and last column on
+    the most likely CTC path that spells ``text`` (Viterbi). Empty when
+    ``text`` is empty or longer than the columns allow."""
+    labels = encode_label(text)
+    if not labels:
+        return []
+    ext = [0]
+    for k in labels:
+        ext += [k, 0]
+    t_len, s_len = logp.shape[0], len(ext)
+    ext_a = np.array(ext)
+    # A label may skip the blank before it unless it repeats the previous one.
+    skip = np.zeros(s_len, bool)
+    skip[3::2] = ext_a[3::2] != ext_a[1:-2:2]
+    score = np.full(s_len, -np.inf)
+    score[:2] = logp[0, ext_a[:2]]
+    back = np.zeros((t_len, s_len), np.int8)
+    for t in range(1, t_len):
+        stay = score
+        step = np.concatenate([[-np.inf], score[:-1]])
+        jump = np.where(skip, np.concatenate([[-np.inf, -np.inf], score[:-2]]), -np.inf)
+        cand = np.stack([stay, step, jump])
+        back[t] = cand.argmax(0)
+        score = cand.max(0) + logp[t, ext_a]
+    s = s_len - 1 if score[-1] >= score[-2] else s_len - 2
+    if not np.isfinite(score[s]):
+        return []
+    path = [0] * t_len
+    for t in range(t_len - 1, -1, -1):
+        path[t] = s
+        s -= int(back[t, s])
+    spans: list[list[int]] = [[-1, -1] for _ in labels]
+    for t, s in enumerate(path):
+        if s % 2:
+            i = s // 2
+            spans[i][0] = t if spans[i][0] < 0 else spans[i][0]
+            spans[i][1] = t
+    return [(a, b) for a, b in spans]
+
+
 def rerank(
     cands: list[tuple[str, float]], weight: float = GRAMMAR_WEIGHT
 ) -> tuple[str, float, float]:
@@ -422,8 +463,40 @@ def read_line(rgb: NDArray, box: tuple[int, int, int, int],
         text, lp, match = apply_ids(logp, text, lp, known_calls)
         g = callsign.score(text)
     n = max(1, len(text))
+    if match is not None and math.exp(lp / n) < CONFIDENT and text != match:
+        # The ID vouches for its call, not for the rest of a doubtful line
+        # (a house beside a call read as "CQ"): keep the call alone.
+        narrow = _call_box(rgb, box, logp, text, match)
+        if narrow is not None:
+            logp = read_logits(rec, crop_line(rgb, narrow))
+            lp = ctc_log_likelihood(logp, match)
+            return TextRead(match, narrow, float(math.exp(lp / len(match))), float(lp),
+                            float(callsign.score(match)), weakest(logp), match)
     return TextRead(text, tuple(int(v) for v in box), float(math.exp(lp / n)), float(lp), float(g),
                     weakest(logp), match)
+
+
+def _call_box(rgb: NDArray, box: tuple[int, int, int, int], logp: NDArray, text: str,
+              call: str) -> tuple[int, int, int, int] | None:
+    """The part of ``box`` holding the word ``call`` of the reading ``text``."""
+    words = text.split()
+    if call not in words:
+        return None
+    first = sum(len(w) + 1 for w in words[: words.index(call)])
+    spans = align(logp, text)
+    if len(spans) != len(text):
+        return None
+    a, b = spans[first][0], spans[first + len(call) - 1][1]
+    # The crop's columns, back to picture pixels (as crop_line pads).
+    h_img, w_img = rgb.shape[:2]
+    x0, y0, x1, y1 = (int(v) for v in box)
+    p = max(1, round(0.25 * max(1, y1 - y0)))
+    px0, px1 = max(0, x0 - p), min(w_img, x1 + p)
+    per_col = (px1 - px0) / logp.shape[0]
+    char_w = (b - a + 1) * per_col / len(call)
+    nx0 = max(x0, int(px0 + a * per_col - char_w / 2))
+    nx1 = min(x1, int(math.ceil(px0 + (b + 1) * per_col + char_w / 2)))
+    return (nx0, y0, nx1, y1) if nx1 > nx0 else None
 
 
 def read_text(rgb: NDArray,
@@ -466,8 +539,9 @@ def legibility(reads: list[TextRead]) -> float:
 
 
 __all__ = [
-    "CHARSET", "CONFIDENT", "MIN_CONFIDENT_CHARS", "CROP_H", "ID_EDITS", "ID_MARGIN", "N_CLASSES", "TextRead",
-    "apply_ids", "beam_search", "boxes_from_map", "crop_line", "ctc_log_likelihood", "detect_map",
+    "CHARSET", "CONFIDENT", "MIN_CONFIDENT_CHARS", "CROP_H", "ID_EDITS", "ID_MARGIN", "N_CLASSES",
+    "TextRead", "align", "apply_ids", "beam_search", "boxes_from_map", "crop_line",
+    "ctc_log_likelihood", "detect_map",
     "encode_label", "greedy", "label_ok", "legibility", "load_weights", "merge_boxes", "read_line",
     "read_logits", "read_text", "recognize_logits", "rerank", "weakest",
 ]

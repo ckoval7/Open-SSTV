@@ -214,6 +214,10 @@ class QSOStateWidget(QWidget):
             serial=self._serial,
         )
 
+    def set_tocall(self, call: str) -> None:
+        """Put ``call`` in ToCall, as if typed (a call clicked on a picture)."""
+        self._tocall.setText(call.strip().upper())
+
     @property
     def serial(self) -> int:
         return self._serial

@@ -733,6 +733,69 @@ and reads its text. On the hfchannel corpus through `--deep` (312 files,
 13 presets, 3 SNRs) nothing changes: 99.0 % decoded before and after,
 mean PSNR within 0.01 dB in every cell.
 
+## Colour restore and ID-confirmed lines (18 Dec 2026)
+
+**Colour.** Denoised images looked washed out and smeared next to the
+noisy live decode, whose colour and detail were sometimes easier to read.
+Three changes to `restore.py`, then a lighter NLM:
+
+- **Per-colour scan repair** (RGB modes). A crash or fade often spoils
+  one colour scan of a line and not the others. A scan whose row check
+  (`_vertical_ratio`) is over 2, over twice either other colour's, and
+  at least 6 byte units is rebuilt from that colour's nearest good rows,
+  and its row counts as twice as noisy in NLM (`_SCAN_DISTRUST`). Trusted
+  as a clean row, the repair's errors spread and it lost up to 1 dB at
+  the lighter strength. Borrowing the other colours' line-to-line detail
+  (with a fitted sign and scale) gained nothing, so it was dropped. With
+  12 synthetic bursts per picture at 4x the noise, it finds 11–12 at 5
+  and 15 dB; at the shipped strength it gains 0.5–0.7 dB on the colour
+  card at 5 dB and stays within 0.25 dB elsewhere (Martin M1 and
+  Scottie S1, card and on-air picture, 5 and 15 dB).
+  The absolute floor stops it flagging the clean corpus Martin M1
+  (74 false flags without it, -0.8 dB).
+- **Colour alignment** (RGB modes, 64+ lines). Each colour pair's
+  horizontal gradient magnitudes, smoothed over 15 rows, are correlated
+  at lags up to 3 px, refined to a fraction of a pixel, and solved by
+  least squares relative to the middle colour. A colour off by a quarter
+  pixel or more is read again from the audio at its own time. Synthetic
+  shifts of 1.5, -1.0 and 2.0 px measure within 0.1 px. On air it fires
+  on 1 of 154 RGB pictures: real senders are aligned.
+- **Saturation restore.** After NLM, colour planes are scaled up, over
+  5 px neighbourhoods, towards the noisy planes' energy less the
+  noise's, never down: at most 1.5x for RGB modes and 1.3x (with 1.5x
+  the noise allowed for) for Robot 36 and PD, where the full restore
+  cost up to 0.7 dB.
+- **Lighter NLM:** h 0.5 luma, 0.7 colour (was 0.8 and 1.5), chosen by
+  the user from side-by-side on-air sheets.
+
+Card corpus (117 recordings, Martin M1, Scottie S1, Robot 36 at 3, 8
+and 15 dB, no steer):
+
+| Variant | PSNR | Saturation kept | Edge NCC | Confident text right / wrong |
+| --- | ---: | ---: | ---: | ---: |
+| Old strength | 16.54 | 0.863 | 0.543 | 114 / 17 |
+| Old strength + the three | 16.53 | 0.902 | 0.544 | 111 / 17 |
+| **Shipped (lighter + the three)** | 15.88 | 0.915 | 0.530 | 107 / 19 |
+| No denoise | 13.47 | 0.967 | 0.448 | 84 / 19 |
+
+On the hfchannel corpus through `--deep` (312 files) decoding is
+unchanged (99.0 %) and PSNR is 0.48 dB lower on average, the price of
+the lighter strength. Against the live decoder on the exact grid, Martin
+M1 and Scottie S1 keep their gain within 0.5 dB from -5 to 10 dB (+9 dB
+rather than +12 at 20 dB); PD 120 and Robot 36 lose 1-1.5 dB of it at
+5 dB and below, still gaining 3.4-5 dB.
+
+**ID-confirmed lines.** An ID match made a whole line confident. On air,
+the detector boxed a house and KB3RCO as one line; the house read as
+"CQ", and the line (confidence 0.60) showed as "CQ KB3RCO" because
+KB3RCO matched the FSK ID. Now an ID confirms only its call: on a line
+below `CONFIDENT`, the reading becomes the call alone, its box narrowed to
+the call's columns (a Viterbi CTC alignment, `textnet.align`), and its
+confidence is re-read on that crop.
+
+**ToCall.** Calls read on the preview are clickable, on the picture and in
+the line under it, and fill the QSO panel's ToCall.
+
 ## Phases
 
 0. Bench harness: a corpus variant with a callsign overlay, OCR metrics,

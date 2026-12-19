@@ -207,3 +207,129 @@ def test_noiseless_text_is_not_smeared() -> None:
     flat = np.full((40, 64, 1), 60.0)
     flat[10:20, 8:56:4] = 250.0  # vertical strokes, no noise anywhere
     assert _vertical_ratio(flat).max() < 50.0
+
+
+# --- per-colour repair, alignment and saturation (RGB scans) ------------------
+
+
+def _colour_card(mode: Mode) -> np.ndarray:
+    """Coloured text and shapes on grey: edges every colour shares."""
+    from PIL import ImageDraw, ImageFont  # noqa: PLC0415
+
+    spec = MODE_TABLE[mode]
+    img = Image.new("RGB", (spec.width, spec.display_height), (90, 90, 90))
+    d = ImageDraw.Draw(img)
+    font = ImageFont.load_default(size=28)
+    lines = [("K3ABC 599", (230, 40, 40)), ("W1XYZ FN42", (40, 200, 60)),
+             ("CQ SSTV DE", (60, 80, 230)), ("73 TNX QSO", (240, 220, 40))]
+    for i, (text, col) in enumerate(lines):
+        d.text((10, 10 + 60 * i), text, font=font, fill=col)
+    d.ellipse((200, 150, 300, 230), fill=(200, 60, 200))
+    return np.asarray(img)
+
+
+def _card_signal(mode: Mode) -> tuple[np.ndarray, list[int], np.ndarray]:
+    spec = MODE_TABLE[mode]
+    pic = _colour_card(mode)
+    pcm = encode(Image.fromarray(pic), mode, sample_rate=FS).astype(np.float64) / 32768.0
+    first = int(round(VIS_S * FS)) + first_sync_offset_samples(spec, FS)
+    period = spec.line_time_ms / 1000.0 * FS
+    return pcm, [int(round(first + k * period)) for k in range(spec.height)], pic
+
+
+def _saturation(rgb: np.ndarray) -> np.ndarray:
+    x = rgb.astype(np.float64)
+    return (x.max(-1) - x.min(-1)) / np.maximum(x.max(-1), 1.0)
+
+
+@pytest.mark.parametrize("mode", [Mode.MARTIN_M1, Mode.SCOTTIE_S1])
+def test_a_burst_in_one_colour_scan_is_rebuilt(mode: Mode, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A crash during one colour's scan spoils that colour of the line only.
+
+    At 5 dB; at 15 dB the denoiser's own row check already copes, and the
+    repair is within 0.25 dB either way."""
+    from open_sstv.core import restore  # noqa: PLC0415
+
+    spec = MODE_TABLE[mode]
+    audio, grid, pic = _card_signal(mode)
+    noisy = _noisy(audio, 5.0)
+    noise = float(np.std(noisy - audio))
+    rng = np.random.default_rng(7)
+    hit = set()
+    for line in rng.choice(np.arange(5, spec.height - 5), 12, replace=False):
+        c = int(rng.integers(3))
+        off, span = restore._layout(spec)[1][c]
+        a, n = int(grid[line] + off / 1000 * FS), int(span / 1000 * FS)
+        noisy[a : a + n] += rng.normal(0, 4 * noise, n)
+        hit.add((int(line), c))
+    seen: list = []
+    real = restore._repair_scans
+    monkeypatch.setattr(restore, "_repair_scans", lambda x: seen.append(real(x)) or seen[-1])
+    repaired = restore_image(noisy, FS, spec, grid, 0.0, 5.0)
+    flagged = {(int(r), int(c)) for r, c in zip(*np.nonzero(seen[0][1]), strict=True)}
+    assert len(flagged & hit) >= 10
+    assert len(flagged - hit) <= 2
+    monkeypatch.setattr(restore, "_SCAN_REPAIR", False)
+    plain = restore_image(noisy, FS, spec, grid, 0.0, 5.0)
+    assert repaired is not None and plain is not None
+    assert _psnr(repaired, pic) > _psnr(plain, pic) + 0.2
+
+
+def test_no_scan_is_rebuilt_without_bursts() -> None:
+    from open_sstv.core.restore import _repair_scans, _scan_planes  # noqa: F401,PLC0415
+
+    for snr_db in (15.0, 0.0):
+        audio, grid, _ = _card_signal(Mode.MARTIN_M1)
+        spec = MODE_TABLE[Mode.MARTIN_M1]
+        from open_sstv.core import restore  # noqa: PLC0415
+
+        _, inst = restore.demodulate(_noisy(audio, snr_db), FS, spec, grid, 0.0, snr_db)
+        s = np.asarray(grid, dtype=np.float64)
+        planes = np.stack([_scan_planes(inst, FS, s, o, span, spec.width)
+                           for o, span in restore._layout(spec)[1]], axis=-1)
+        assert not _repair_scans(planes)[1].any()
+
+
+@pytest.mark.parametrize(("colour", "late_px"), [(0, 1.5), (1, -1.0)])
+def test_a_misplaced_colour_scan_is_read_again_in_place(
+    colour: int, late_px: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sender whose one colour scan is off by a pixel or two: re-read it there."""
+    from open_sstv.core import restore  # noqa: PLC0415
+
+    spec = MODE_TABLE[Mode.MARTIN_M1]
+    audio, grid, pic = _card_signal(Mode.MARTIN_M1)
+    noisy = _noisy(audio, 15.0)
+    aligned = restore_image(noisy, FS, spec, grid, 0.0, 15.0)
+    real = restore._layout
+
+    def shifted(sp):  # type: ignore[no-untyped-def]
+        fam, scans = real(sp)
+        scans = list(scans)
+        o, span = scans[colour]
+        scans[colour] = (o + late_px * span / sp.width, span)
+        return fam, scans
+
+    monkeypatch.setattr(restore, "_layout", shifted)
+    fixed = restore_image(noisy, FS, spec, grid, 0.0, 15.0)
+    monkeypatch.setattr(restore, "_ALIGN", False)
+    off = restore_image(noisy, FS, spec, grid, 0.0, 15.0)
+    assert aligned is not None and fixed is not None and off is not None
+    assert _psnr(fixed, pic) > _psnr(off, pic) + 0.5
+    assert _psnr(fixed, pic) > _psnr(aligned, pic) - 0.2
+
+
+@pytest.mark.parametrize("mode", [Mode.MARTIN_M1, Mode.ROBOT_36])
+def test_denoising_keeps_colour(mode: Mode, monkeypatch: pytest.MonkeyPatch) -> None:
+    from open_sstv.core import restore  # noqa: PLC0415
+
+    spec = MODE_TABLE[mode]
+    audio, grid, pic = _card_signal(mode)
+    noisy = _noisy(audio, 5.0)
+    keep = _saturation(pic) > 0.5
+    kept = restore_image(noisy, FS, spec, grid, 0.0, 5.0)
+    monkeypatch.setattr(restore, "_SAT_RESTORE", False)
+    washed = restore_image(noisy, FS, spec, grid, 0.0, 5.0)
+    assert kept is not None and washed is not None
+    assert np.median(_saturation(kept)[keep]) > np.median(_saturation(washed)[keep]) + 0.01
+    assert _psnr(kept, pic) > _psnr(washed, pic) - 0.35

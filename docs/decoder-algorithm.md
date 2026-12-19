@@ -297,26 +297,42 @@ decoder’s pixel processing. Live reception is unchanged.
    60 % of each pixel. Keep floating-point values up to 64 levels below
    black or above white. Clipping to black and white before averaging
    shifts noisy pixels towards mid-grey.
-4. Apply non-local means to luma and colour differences, with more
+4. For RGB modes, which send each colour of a line as its own scan:
+   if one colour sits a quarter pixel or more off the other two (measured
+   from vertical edges), read that colour again from the audio at the
+   corrected time. If a static crash or fade spoils one colour scan of a
+   line but not the others, rebuild that colour from its nearest good
+   lines.
+5. Apply non-local means to luma and colour differences, with more
    smoothing on the colour planes. For RGB modes, use an orthonormal
    transform to separate luma and colour differences. For PD and
    Robot 36, use Y, Cr, and Cb directly. Estimate relative noise in
    each row from differences between adjacent pixels along the row.
    Horizontal edges leave this estimate unchanged. For rows affected
-   by static, give more weight to similar patches in cleaner rows.
-5. Convert to RGB and clip each channel to the black-to-white range.
+   by static, and rows with a rebuilt colour, give more weight to
+   similar patches in cleaner rows. The strength is lighter than the
+   one that maximises PSNR, which washed out colour and smeared fine
+   detail.
+6. Scale the colour planes back up towards the colour the noisy image
+   holds, less the noise, so that smoothing does not wash colour out.
+7. Convert to RGB and clip each channel to the black-to-white range.
 
 The gain comes from correlations between nearby pixels, rows, and
-colour channels. With exact line timing and 10 dB SNR, restoration
+colour channels. With exact line timing and white noise, restoration
 increased peak signal-to-noise ratio (PSNR) relative to the source
-image in all 22 modes, typically by 4–8 dB. Strong signals also
-showed no loss of quality in tests with Martin M1, PD 120, and Robot 36.
+image:
 
 | Mode | Input SNR | Live PSNR | Restored PSNR |
 | --- | ---: | ---: | ---: |
-| Martin M1 | 10 dB | 21.0 dB | 27.7 dB |
-| Martin M1 | 0 dB | 12.5 dB | 17.2 dB |
-| PD 120 | 10 dB | 16.1 dB | 21.7 dB |
+| Martin M1 | 20 dB | 27.7 dB | 37.1 dB |
+| Martin M1 | 10 dB | 20.9 dB | 30.2 dB |
+| Martin M1 | 0 dB | 14.7 dB | 21.4 dB |
+| Martin M1 | −5 dB | 10.0 dB | 14.2 dB |
+| Scottie S1 | 10 dB | 20.8 dB | 29.5 dB |
+| PD 120 | 10 dB | 16.4 dB | 21.5 dB |
+| PD 120 | 0 dB | 11.8 dB | 15.4 dB |
+| Robot 36 | 10 dB | 16.6 dB | 20.9 dB |
+| Robot 36 | 0 dB | 11.8 dB | 15.3 dB |
 
 In on-air examples with VIS header SNRs from about −7 to 15 dB,
 text and callsigns were easier to read after restoration. Below

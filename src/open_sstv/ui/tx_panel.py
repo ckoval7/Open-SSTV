@@ -316,6 +316,10 @@ class TxPanel(QWidget):
         """Return the current QSO state from the QSO widget."""
         return self._qso_widget.get_state()
 
+    def set_tocall(self, call: str) -> None:
+        """Put ``call`` in the QSO widget's ToCall."""
+        self._qso_widget.set_tocall(call)
+
     def get_contact_fields(self) -> tuple[str, str, str]:
         """Return ``(rst_received, qth, grid)`` from the QSO widget.
 

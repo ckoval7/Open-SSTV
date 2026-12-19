@@ -15,14 +15,22 @@ removes noise before any value is clipped:
 3. Read each channel scan as unclipped floats (the median frequency over
    the central 60 % of each pixel, in byte units). Clipping before
    averaging biases noisy pixels towards mid-grey.
-4. Run non-local means on luma and colour-difference planes, with
+4. RGB modes send each colour of a line as its own scan. A colour whose
+   scan sits off the others by a quarter pixel or more is read again at
+   its own time, and a single colour scan spoiled by a burst or fade is
+   rebuilt from that colour's neighbouring lines, keeping the other two.
+5. Run non-local means on luma and colour-difference planes, with
    stronger smoothing for colour. Each row carries its own noise level,
    so lines hit by a static burst are rebuilt from cleaner neighbours.
-5. Convert to RGB and clip.
+   The strength is lighter than the PSNR optimum, which washed out
+   colour and smeared fine detail.
+6. Give the colour planes back the strength smoothing took from them.
+7. Convert to RGB and clip.
 
-On the exact line grid this raises PSNR against the source by about
-6 dB from 5 to 20 dB SNR and 3-4 dB from -5 to 0 dB, compared with the
-live decoder's pixel path (``scripts/weak_signal_bench.py`` noise model).
+On the exact line grid this raises PSNR against the source, compared
+with the live decoder's pixel path, by 6.7-9.4 dB from 0 to 20 dB SNR in
+Martin M1 and Scottie S1 and 3.5-6.7 dB in PD 120 and Robot 36, and by
+3.4-4.3 dB at -5 dB (``scripts/weak_signal_bench.py`` noise model).
 """
 from __future__ import annotations
 
@@ -76,10 +84,14 @@ _CLAMP = 64.0
 
 #: Non-local means: search radius and patch radius in pixels, and the
 #: filtering strength relative to the noise level for luma and colour.
+#: Lighter than the PSNR optimum (0.8 and 1.5), which washed out colour
+#: and smeared fine detail: on the card corpus PSNR is 0.6 dB lower, but
+#: colour saturation kept rises from 86 % to 91 % (with the saturation
+#: restore below).
 _SEARCH = 5
 _PATCH = 1
-_LUMA_H = 0.8
-_CHROMA_H = 1.5
+_LUMA_H = 0.5
+_CHROMA_H = 0.7
 #: Half-height chroma (PD, Robot 36) is searched further vertically.
 _HALF_CHROMA_SEARCH = 7
 
@@ -93,6 +105,47 @@ _ROW_GATE = 1.5
 #: row disagrees with nothing, and dividing by it made every row of text
 #: look hundreds of times noisier than the image (noiseless Robot 36).
 _NOISE_ROW_LEVEL = {1: 0.21, 2: 0.90, 3: 1.73}
+
+#: Scan repair (RGB modes): a colour's scan on one line is rebuilt when it
+#: disagrees with its own rows above and below by ``_SCAN_GATE`` times the
+#: image's usual row-to-row disagreement, and by ``_SCAN_SPECIFIC`` times
+#: as much as the other two colours do on that line (a burst or a fade in
+#: one of the three scans, not a whole bad line or picture content). A
+#: rebuilt scan is an estimate, so its row counts as ``_SCAN_DISTRUST``
+#: times noisier in the denoiser: trusted, its errors spread to the rows
+#: around it and the repair lost up to 1 dB at the lighter strength.
+_SCAN_REPAIR = True
+_SCAN_GATE = 2.0
+_SCAN_SPECIFIC = 2.0
+#: ... and only when it disagrees by at least this many byte units: on a
+#: noiseless picture the relative tests flag rows that differ by under 2.
+_SCAN_MIN_UNITS = 6.0
+_SCAN_DISTRUST = 2.0
+
+#: Colour alignment (RGB modes): each scan's offset is estimated against
+#: the others from the picture's vertical edges, to within this many
+#: pixels; a shift under ``_ALIGN_MIN_PX`` is left alone, and a pair whose
+#: correlation peak beats every lag two or more pixels away by less than
+#: ``_ALIGN_MIN_PEAK`` is not trusted.
+_ALIGN = True
+_ALIGN_MAX_PX = 3
+_ALIGN_MIN_PX = 0.25
+_ALIGN_MIN_PEAK = 0.05
+_ALIGN_ROWS = 15
+_ALIGN_MIN_LINES = 64
+
+#: Saturation restore: smoothing colour pulls it towards its neighbours,
+#: which washes out small coloured detail. The denoised colour planes are
+#: scaled back up, over ``_SAT_WINDOW``-pixel neighbourhoods, to the
+#: colour energy the noisy planes carry less what the noise adds, and
+#: never down. Per family: (noise allowed for, in multiples of the measured
+#: noise energy; largest gain). RGB modes take the full restore, which also
+#: raised PSNR; the half-resolution colour of Robot 36 and PD is noisier,
+#: and the full restore cost up to 0.7 dB there, so it is gentler.
+_SAT_RESTORE = True
+_SAT_WINDOW = 5
+_SAT_RGB = (1.0, 1.5)
+_SAT_YCC = (1.5, 1.3)
 
 #: Orthonormal luma / colour-difference basis for RGB modes. Noise that
 #: is independent in R, G and B stays independent and equal here.
@@ -186,8 +239,17 @@ def _vertical_ratio(x: NDArray) -> NDArray:
     A burst or a mistimed line disagrees with the rows above and below; a
     horizontal edge disagrees with only one of them. Per pixel, take the
     smaller of the two one-sided differences, allowing a pixel of diagonal
-    slack, then the row median.
+    slack, then the row median (``_row_disagreement``).
     """
+    level = _row_disagreement(x)
+    floor = _NOISE_ROW_LEVEL.get(x.shape[-1], 1.73) * _noise_level(x)
+    return level / max(float(np.median(level)), floor, 1e-9)
+
+
+def _row_disagreement(x: NDArray) -> NDArray:
+    """Each row's median disagreement with its rows above and below, in
+    byte units: per pixel, the smaller of the two one-sided differences
+    (a pixel of diagonal slack), summed over planes."""
     rows = x.shape[0]
     p = np.pad(x, ((1, 1), (1, 1), (0, 0)), mode="edge")
     mid = p[1:-1, 1:-1]
@@ -198,9 +260,7 @@ def _vertical_ratio(x: NDArray) -> NDArray:
         return np.min(cands, axis=0)
 
     r = np.minimum(side(-1), side(1))
-    level = np.median(r.reshape(rows, -1), axis=1)
-    floor = _NOISE_ROW_LEVEL.get(x.shape[-1], 1.73) * _noise_level(x)
-    return level / max(float(np.median(level)), floor, 1e-9)
+    return np.median(r.reshape(rows, -1), axis=1)
 
 
 def _noise_level(x: NDArray) -> float:
@@ -272,12 +332,110 @@ def _nlm(
     return num / den[..., None]
 
 
-def _denoise_rgb(planes: NDArray, cancelled: Cancel, vertical: bool = False) -> NDArray | None:
-    """Denoise R, G, B planes in a luma / colour-difference basis."""
+def _pair_shift(a: NDArray, b: NDArray) -> float | None:
+    """Where ``a``'s edges sit relative to ``b``'s, in pixels (positive:
+    to the right), or ``None`` when they do not correlate well enough."""
+    m = _ALIGN_MAX_PX
+    cors = []
+    for lag in range(-m, m + 1):
+        aa = a[:, max(0, lag) : a.shape[1] + min(0, lag)]
+        bb = b[:, max(0, -lag) : b.shape[1] + min(0, -lag)]
+        den = float(np.sqrt((aa**2).sum() * (bb**2).sum()))
+        cors.append(float((aa * bb).sum()) / den if den > 0 else 0.0)
+    k = int(np.argmax(cors))
+    if k in (0, 2 * m):
+        return None
+    far = max(c for i, c in enumerate(cors) if abs(i - k) >= 2)
+    if cors[k] - far < _ALIGN_MIN_PEAK:
+        return None
+    y0, y1, y2 = cors[k - 1], cors[k], cors[k + 1]
+    den = y0 - 2 * y1 + y2
+    return (k - m) + (0.5 * (y0 - y2) / den if den < 0 else 0.0)
+
+
+def _scan_shifts(x: NDArray) -> NDArray:
+    """Each colour's horizontal offset in pixels from the middle one.
+
+    ``x`` holds R, G, B planes ``(rows, cols, 3)``. Vertical edges are where
+    a misplaced scan shows, so the planes' horizontal gradient magnitudes
+    (a red edge on grey rises in red and falls in green) are correlated
+    pair by pair over lags up to ``_ALIGN_MAX_PX``, each peak refined to a
+    fraction of a pixel. The three positions follow by least squares and
+    are given from the middle colour's, so only a colour that is off
+    moves. All zero when fewer than two pairs correlate.
+    """
+    # Noise is independent from line to line, edges run down many lines.
+    g = np.abs(np.diff(ndimage.uniform_filter1d(x, _ALIGN_ROWS, axis=0, mode="nearest"), axis=1))
+    g = g - g.mean(axis=(0, 1))
+    rows, rhs = [], []
+    for i, j in ((0, 1), (0, 2), (1, 2)):
+        d = _pair_shift(g[..., i], g[..., j])
+        if d is not None:
+            row = np.zeros(3)
+            row[i], row[j] = 1.0, -1.0
+            rows.append(row)
+            rhs.append(d)
+    if len(rows) < 2:
+        return np.zeros(3)
+    a = np.vstack([*rows, np.ones(3)])  # positions sum to zero
+    pos = np.linalg.lstsq(a, np.array([*rhs, 0.0]), rcond=None)[0]
+    return pos - np.median(pos)
+
+
+def _repair_scans(x: NDArray) -> tuple[NDArray, NDArray]:
+    """Rebuild single colour scans that a burst or fade spoiled.
+
+    ``x`` holds R, G, B planes ``(rows, cols, 3)``; each colour of a line
+    comes from its own scan, sent at a different time, so a static crash
+    or a fade often spoils one colour of a line and not the others. Such a
+    scan is rebuilt from the same colour's nearest good rows; the other two
+    colours of the line keep their own detail. (Borrowing their
+    line-to-line change, scaled by a fit on nearby lines, gained nothing.)
+    Return the repaired planes and the ``(rows, 3)`` mask of rebuilt
+    scans.
+    """
+    rows = x.shape[0]
+    bad = np.zeros((rows, 3), dtype=bool)
+    if rows < 5:
+        return x, bad
+    ratio = np.stack([_vertical_ratio(x[..., c : c + 1]) for c in range(3)], axis=1)
+    level = np.stack([_row_disagreement(x[..., c : c + 1]) for c in range(3)], axis=1)
+    for c in range(3):
+        others = np.delete(ratio, c, axis=1).max(axis=1)
+        bad[:, c] = ((ratio[:, c] > _SCAN_GATE) & (ratio[:, c] > _SCAN_SPECIFIC * others)
+                     & (level[:, c] >= _SCAN_MIN_UNITS))
+    if not bad.any():
+        return x, bad
+    out = x.copy()
+    idx = np.arange(rows)
+    for c in range(3):
+        good = ~bad[:, c]
+        if good.sum() < 2:
+            continue
+        for r in np.flatnonzero(bad[:, c]):
+            up, dn = idx[:r][good[:r]], idx[r + 1 :][good[r + 1 :]]
+            u = up[-1] if up.size else dn[0]
+            d = dn[0] if dn.size else up[-1]
+            w = 0.5 if u == d else (r - u) / (d - u)
+            out[r, :, c] = (1 - w) * x[u, :, c] + w * x[d, :, c]
+    return out, bad
+
+
+def _denoise_rgb(planes: NDArray, cancelled: Cancel, vertical: bool = False,
+                 rebuilt: NDArray | None = None) -> NDArray | None:
+    """Denoise R, G, B planes in a luma / colour-difference basis.
+
+    ``rebuilt`` marks rows with a scan ``_repair_scans`` rebuilt: an
+    estimate, so they count as ``_SCAN_DISTRUST`` times noisier and the
+    rows around them do not copy its errors.
+    """
     x = planes @ _OPPONENT.T
     luma, chroma = x[..., :1], x[..., 1:]
     s_luma = _row_sigma(luma, vertical)
     s_chroma = _row_sigma(chroma, vertical)
+    if rebuilt is not None and rebuilt.any():
+        s_luma = np.where(rebuilt, s_luma * _SCAN_DISTRUST, s_luma)
+        s_chroma = np.where(rebuilt, s_chroma * _SCAN_DISTRUST, s_chroma)
     y = _nlm(luma, s_luma, _LUMA_H, cancelled)
     # Compare colour patches on luma too, scaled to the colour noise level.
     scale = float(np.median(s_chroma) / np.median(s_luma))
@@ -285,18 +443,46 @@ def _denoise_rgb(planes: NDArray, cancelled: Cancel, vertical: bool = False) -> 
     c = _nlm(chroma, s_chroma, _CHROMA_H, cancelled, guide=guide)
     if y is None or c is None:
         return None
+    c = _restore_saturation(chroma, c, s_chroma, _SAT_RGB)
     return np.asarray(np.concatenate([y, c], axis=-1) @ _OPPONENT)
 
 
+def _restore_saturation(noisy: NDArray, clean: NDArray, sigma: NDArray,
+                        setting: tuple[float, float]) -> NDArray:
+    """Give denoised colour planes back the strength smoothing took.
+
+    ``noisy`` and ``clean`` are colour-difference planes ``(rows, cols, k)``
+    before and after denoising, ``sigma`` each row's noise level and
+    ``setting`` one of ``_SAT_RGB``, ``_SAT_YCC``. Over each
+    neighbourhood, the noisy planes' energy less the noise's is the colour
+    really there; ``clean`` is scaled up towards it.
+    """
+    if not _SAT_RESTORE:
+        return clean
+    margin, max_gain = setting
+    k = noisy.shape[-1]
+    e_noisy = _box((noisy**2).sum(-1), _SAT_WINDOW // 2)
+    e_noise = margin * k * np.repeat((sigma**2)[:, None], noisy.shape[1], axis=1)
+    e_clean = _box((clean**2).sum(-1), _SAT_WINDOW // 2)
+    want = np.maximum(e_noisy - e_noise, 0.0)
+    gain = np.sqrt(want / np.maximum(e_clean, 1e-6))
+    gain = np.clip(gain, 1.0, max_gain)
+    return clean * gain[..., None]
+
+
 def _denoise_ycc(
-    y: NDArray, cr: NDArray, cb: NDArray, cancelled: Cancel, vertical: bool = False
+    y: NDArray, cr: NDArray, cb: NDArray, cancelled: Cancel, vertical: bool = False,
+    centre: float = 128.0,
 ) -> tuple[NDArray, NDArray, NDArray] | None:
-    """Denoise a full-height luma plane and half-height Cr, Cb planes."""
+    """Denoise a full-height luma plane and half-height Cr, Cb planes
+    (colour differences around ``centre``)."""
     yd = _nlm(y[..., None], _row_sigma(y[..., None], vertical), _LUMA_H, cancelled)
     c = np.stack([cr, cb], axis=-1)
-    cd = _nlm(c, _row_sigma(c, vertical), _CHROMA_H, cancelled, search=_HALF_CHROMA_SEARCH)
+    s_c = _row_sigma(c, vertical)
+    cd = _nlm(c, s_c, _CHROMA_H, cancelled, search=_HALF_CHROMA_SEARCH)
     if yd is None or cd is None:
         return None
+    cd = centre + _restore_saturation(c - centre, cd - centre, s_c, _SAT_YCC)
     return yd[..., 0], cd[..., 0], cd[..., 1]
 
 
@@ -387,8 +573,20 @@ def restore_image(
         if shifted is not None:
             s = shifted
             planes = [_scan_planes(inst, fs, s, o, span, spec.width) for o, span in scans]
+    if family == "rgb" and _ALIGN and len(starts) >= _ALIGN_MIN_LINES:
+        # A colour that is off is re-read at its own time, not resampled.
+        shifts = _scan_shifts(np.stack(planes, axis=-1))
+        for c, px in enumerate(shifts):
+            if abs(px) >= _ALIGN_MIN_PX:
+                o, span = scans[c]
+                planes[c] = _scan_planes(inst, fs, s, o + px * span / spec.width, span, spec.width)
     if family == "rgb":
-        rgb = _denoise_rgb(np.stack(planes, axis=-1), cancelled, row_check)
+        stacked = np.stack(planes, axis=-1)
+        rebuilt = None
+        if row_check and _SCAN_REPAIR:
+            stacked, bad = _repair_scans(stacked)
+            rebuilt = bad.any(axis=1)
+        rgb = _denoise_rgb(stacked, cancelled, row_check, rebuilt)
     else:
         if family == "pd":
             y0, cr, cb, y1 = planes
@@ -403,7 +601,7 @@ def restore_image(
         if cb.shape[0] < cr.shape[0]:  # odd line count: last Cr row has no Cb partner
             fill = cb[-1:] if cb.shape[0] else np.full_like(cr[:1], centre)
             cb = np.concatenate([cb, fill])
-        ycc = _denoise_ycc(y, cr, cb, cancelled, row_check)
+        ycc = _denoise_ycc(y, cr, cb, cancelled, row_check, centre)
         if ycc is None:
             return None
         yd, crd, cbd = ycc

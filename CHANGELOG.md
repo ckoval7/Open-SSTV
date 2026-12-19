@@ -22,7 +22,12 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and decoded two overlapping transmissions.
 - Decode Audio and `open-sstv-decode --deep` now apply noise reduction
   to every image by default. Use `--deep --no-denoise` to decode pixels
-  as in live reception. Live decoding is unchanged.
+  as in live reception. Live decoding is unchanged. Noise reduction is
+  tuned to keep colour and fine detail: in tests it kept 91 % of the
+  source's colour saturation, compared with 86 % at the strength that
+  removes the most noise. In Martin and Scottie modes it also realigns
+  a colour channel that is off by a fraction of a pixel or more, and
+  rebuilds a single colour of a line that a static crash ruined.
 - **Automatic frequency correction (AFC) for SSB.** Signals up to about
   ±170 Hz off frequency decode as well as signals tuned exactly. Without
   AFC, even a 60 Hz error in either direction affects color and brightness.
@@ -59,8 +64,11 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the gallery. When the text makes the sender clear (the callsign after
   "DE", or the only callsign other than yours), it fills an empty
   Callsign field in the Log QSO dialog; a station ID replaces it, a
-  callsign you typed is never replaced. About one confident line in nine
-  is misread, so check the callsign before saving. Turn it off with
+  callsign you typed is never replaced. Click a callsign on the preview,
+  or in the list under it, to put it in ToCall. A station ID confirms only
+  its own callsign, not the rest of a line read without confidence. About
+  one confident line in nine is misread, so check the callsign before
+  saving. Turn it off with
   **Read text on received images** (Settings → Audio → Receive).
   `open-sstv-decode --read-text` prints the lines it reads.
 - **Steer line timing in Decode Audio** (Settings → Audio → Receive, off

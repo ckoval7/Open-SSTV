@@ -105,7 +105,61 @@ def test_rx_panel_outlines_text_on_the_preview_only(qtbot) -> None:
     assert np.asarray(img).max() == 90
 
     panel.set_station_call(key, "W1XYZ")
-    assert "Station ID: <b>W1XYZ</b>" in panel._read_label.text()
+    assert 'Station ID: <b><a href="call:W1XYZ">W1XYZ</a></b>' in panel._read_label.text()
+
+
+def _panel_with_text(qtbot, *lines: str) -> RxPanel:
+    panel = RxPanel()
+    qtbot.addWidget(panel)
+    panel.resize(400, 400)
+    panel.show()
+    panel.show_image_complete(_image(), Mode.MARTIN_M1, 44)
+    panel.set_picture_text(panel.latest_image_key(), _text(*lines), None)
+    return panel
+
+
+def _widget_point(panel: RxPanel, x: float, y: float):  # type: ignore[no-untyped-def]
+    """Image pixel (x, y) on the preview label, in its coordinates."""
+    from PySide6.QtCore import QPoint  # noqa: PLC0415
+
+    pm = panel._preview.pixmap()
+    w = pm.width() / pm.devicePixelRatio()
+    h = pm.height() / pm.devicePixelRatio()
+    r = panel._preview.contentsRect()
+    k = w / 320
+    return QPoint(round(r.x() + (r.width() - w) / 2 + x * k),
+                  round(r.y() + (r.height() - h) / 2 + y * k))
+
+
+def test_clicking_a_call_on_the_preview_offers_it_for_tocall(qtbot) -> None:
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+
+    panel = _panel_with_text(qtbot, "CQ DE K3ABC")  # box x 20..160, y 100..124
+    got: list[str] = []
+    panel.call_clicked.connect(got.append)
+    qtbot.mouseClick(panel._preview, Qt.MouseButton.LeftButton, pos=_widget_point(panel, 120, 112))
+    assert got == ["K3ABC"]
+    qtbot.mouseClick(panel._preview, Qt.MouseButton.LeftButton, pos=_widget_point(panel, 250, 30))
+    assert got == ["K3ABC"]  # no text there
+
+
+def test_clicking_a_call_under_the_preview_offers_it_for_tocall(qtbot) -> None:
+    panel = _panel_with_text(qtbot, "K3ABC DE W1XYZ", "599 OHIO")
+    text = panel._read_label.text()
+    assert '<a href="call:K3ABC">K3ABC</a>' in text and '<a href="call:W1XYZ">W1XYZ</a>' in text
+    assert "OHIO</a>" not in text
+    got: list[str] = []
+    panel.call_clicked.connect(got.append)
+    panel._read_label.linkActivated.emit("call:W1XYZ")
+    assert got == ["W1XYZ"]
+
+
+def test_the_call_nearest_the_click_is_taken() -> None:
+    from open_sstv.ui.rx_panel import _call_in  # noqa: PLC0415
+
+    assert _call_in("K3ABC DE W1XYZ", 0.1) == "K3ABC"
+    assert _call_in("K3ABC DE W1XYZ", 0.9) == "W1XYZ"
+    assert _call_in("599 OHIO", 0.5) is None
 
 
 def test_rx_panel_drops_the_outline_while_the_next_image_decodes(qtbot) -> None:
@@ -249,3 +303,8 @@ def test_text_worker_answers_with_the_key(qapp) -> None:
     worker.text_read.connect(lambda k, t: got.append((k, t)))
     worker.read(7, _image(), [])
     assert got and got[0][0] == 7 and isinstance(got[0][1], PictureText)
+
+
+def test_a_clicked_call_becomes_tocall(window: MainWindow) -> None:
+    window._rx_panel.call_clicked.emit("W1XYZ")
+    assert window._tx_panel.get_qso_state().tocall == "W1XYZ"

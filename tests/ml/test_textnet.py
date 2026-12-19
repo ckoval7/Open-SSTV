@@ -201,3 +201,37 @@ def test_a_short_reading_is_not_confident_without_an_id():
     assert not tn.TextRead("73", (0, 0, 8, 8), 0.95, -0.1, 1.0, 0.9).confident
     assert tn.TextRead("73", (0, 0, 8, 8), 0.95, -0.1, 1.0, 0.9, "73").confident
     assert tn.TextRead("W1AW", (0, 0, 8, 8), 0.95, -0.1, 1.0, 0.9).confident
+
+
+def test_align_places_each_character():
+    logp = _logp("_K__3_A_B_C_")
+    spans = tn.align(logp, "K3ABC")
+    assert spans == [(3, 5), (12, 14), (18, 20), (24, 26), (30, 32)]
+    assert tn.align(logp, "") == []
+
+
+def _mixed(parts: list[tuple[str, float]]) -> np.ndarray:
+    return np.concatenate([_logp(path, p=p) for path, p in parts])
+
+
+def test_an_id_vouches_for_its_call_not_for_the_rest_of_a_doubtful_line(monkeypatch):
+    """A house beside the call read as a doubtful "CQ": keep the call alone."""
+    line = _mixed([("_C_Q_", 0.35), (" _K_B_3_R_C_O_", 0.97)])
+    call = _mixed([("_K_B_3_R_C_O_", 0.97)])
+    crops = iter([line, call])
+    monkeypatch.setattr(tn, "read_logits", lambda rec, crop: next(crops))
+    rgb = np.zeros((64, 320, 3), np.uint8)
+    r = tn.read_line(rgb, (40, 20, 280, 44), rec=("stub",), known_calls=["KB3RCO"])
+    assert r is not None
+    assert r.text == "KB3RCO" and r.id_match == "KB3RCO" and r.confident
+    x0, _, x1, _ = r.box
+    assert x0 > 40 and x1 <= 280
+    assert x0 > 40 + 0.25 * 240  # the "CQ" columns are left out
+
+
+def test_an_id_keeps_a_confident_line_whole(monkeypatch):
+    line = _mixed([("_C_Q_ _D_E_ _K_B_3_R_C_O_", 0.999)])
+    monkeypatch.setattr(tn, "read_logits", lambda rec, crop: line)
+    r = tn.read_line(np.zeros((64, 320, 3), np.uint8), (40, 20, 280, 44), rec=("stub",),
+                     known_calls=["KB3RCO"])
+    assert r is not None and r.text == "CQ DE KB3RCO" and r.id_match == "KB3RCO"

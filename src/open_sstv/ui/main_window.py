@@ -1232,6 +1232,7 @@ class MainWindow(QMainWindow):
         # monitoring stations (most decodes on a calling frequency are
         # other people's exchanges; this logs only the one that's yours).
         self._rx_panel.log_qso_requested.connect(self._on_gallery_log_qso)
+        self._rx_panel.call_clicked.connect(self._on_call_clicked)
 
         # Audio worker -> RX worker (chunks flow across the thread
         # boundary via queued connection; Qt handles the marshalling).
@@ -2047,6 +2048,12 @@ class MainWindow(QMainWindow):
         who = saved.callsign or "draft"
         self.statusBar().showMessage(f"Logged {who} ({saved.mode})", 5000)
         self._refresh_logbook_if_open()
+
+    @Slot(str)
+    def _on_call_clicked(self, call: str) -> None:
+        """A call read on a received picture was clicked: set it as ToCall."""
+        self._tx_panel.set_tocall(call)
+        self.statusBar().showMessage(f"ToCall set to {call}", 4000)
 
     @Slot(object, object)
     def _on_gallery_log_qso(self, image: object, mode: object, key: int = -1) -> None:
