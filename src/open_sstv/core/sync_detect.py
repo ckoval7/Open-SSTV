@@ -305,19 +305,18 @@ def _deep_mode_best(
     Return ``(z, contrast, spec, offset_hz, period_ms, phase_ms, n_lines)``
     or ``None`` if fewer than ``min_lines`` lines fit.
     """
-    combined = np.max([track(spec, o) for o in _OFFSETS_HZ], axis=0)
-    res = _deep_fold(combined, nominal, min_lines)
-    if res is None:
-        return None
-    z, contrast, phase, period, n_lines = res
-
-    def peak_at(o: float) -> float:
-        profile = _fold(track(spec, o), period, n_lines)
-        near = np.take(profile, np.arange(phase - 1, phase + 2), mode="wrap")
-        return float(near.max() - np.median(profile))
-
-    off = max(_OFFSETS_HZ, key=peak_at)
-    return z, contrast, spec, off, period, phase, n_lines
+    # Fold each offset on its own. The maximum across offsets adds the
+    # noise of the wrong offsets to every line: a Scottie S1 at -60 Hz
+    # folded to z 14 alone but 7.8 in the maximum, below DEEP_MIN_Z.
+    best: tuple[float, float, ModeSpec, float, float, int, int] | None = None
+    for off in _OFFSETS_HZ:
+        res = _deep_fold(track(spec, off), nominal, min_lines)
+        if res is None:
+            return None
+        z, contrast, phase, period, n_lines = res
+        if best is None or contrast > best[1]:
+            best = (z, contrast, spec, off, period, phase, n_lines)
+    return best
 
 
 def detect_line_sync(
