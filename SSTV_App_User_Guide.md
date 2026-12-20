@@ -390,6 +390,17 @@ While the callsign contains a `?`, **Log QSO** won't save the contact
 and **External Log** won't send it. Even with **Log QSOs silently**
 selected, the dialog opens so you can correct the call.
 
+While a picture is still coming in, Open-SSTV reads the rows received
+so far and outlines the text on the live preview. The list below the
+preview is headed **Text so far**, and you can click a callsign in it
+to copy it to **ToCall** before the picture ends. A line near the
+newest row stays hidden until more of the picture arrives, because it
+may be only partly painted. Live reading has no audio and no station
+ID yet, so it can misread a callsign the finished picture gets right,
+most often a 0, 8, or 9. When the picture finishes, the live text stays
+outlined for a few seconds until the full read replaces it. Only the
+full read fills the **Log QSO** callsign.
+
 Reading takes about a fifth of a second per image. To turn it off, go to
 **Settings → Audio → Receive** and clear **Read text on received images**.
 

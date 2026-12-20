@@ -200,6 +200,24 @@ class TextReadWorker(QObject):
         if got is not None:
             self.text_read.emit(key, got)
 
+    @Slot(int, object, int, object)
+    def read_partial(self, key: int, image: object, rows: int, calls: object = None) -> None:
+        """Read the first ``rows`` rows of a picture still being received.
+
+        Uses ``read_partial_text``. ``calls`` is ``(likely, recent)``.
+        Always emits ``text_read``, with ``None`` if nothing could be read,
+        so the caller knows the worker is free for the next read.
+        """
+        from open_sstv.ml.text_reading import read_partial_text  # noqa: PLC0415
+
+        got = None
+        try:
+            likely, recent = calls if isinstance(calls, tuple) and len(calls) == 2 else ((), ())
+            got = read_partial_text(image, rows, list(likely), list(recent))
+        except Exception:  # noqa: BLE001 — a failed read must not reach the GUI
+            _log.exception("reading a picture being received failed")
+        self.text_read.emit(key, got)
+
 
 class OfflineEncodeWorker(QObject):
     """Encode a pre-rendered image to a WAV file off the GUI thread.

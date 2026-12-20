@@ -1119,6 +1119,47 @@ Repeating one card with 7 calls overstates the likely gain on a busy
 band. The neighbour test gives a worst-case bound on errors for this
 card. `training/textnet/prior_study.py` runs the logbook and voting tests.
 
+### Reading while the picture comes in (20 Dec 2026)
+
+With `rx_read_text` on, the live decoder's image is read again each time
+1/16 of its rows (at least 8) have arrived since the last read, and only
+when the previous read has finished. `read_partial_text` runs TextNet on
+the first `rows` rows and drops lines whose bottom edge is within
+`LIVE_MARGIN` rows of the cut (4 for a 256-row picture, scaled with
+height), because those lines may be only partly painted. One read takes
+0.2–0.6 s on a desktop CPU, depending on picture size.
+
+Live reads use the picture as decoded, with no audio planes and no
+station IDs, since both arrive after the picture. `likely_calls` and
+`recent_calls` are passed as for the full read. Each read is keyed
+`-_live_gen`, so a late answer for an earlier picture is dropped. The
+live result is outlined on the preview and never fills the log form or
+updates the recently heard list. When the picture completes, the live
+result stays outlined until the full read (restored copy plus audio)
+replaces it.
+
+Card corpus, 316 recordings, confident callsigns right / wrong:
+
+| Rows read | Cut picture | Whole picture, no audio |
+| --- | ---: | ---: |
+| Top quarter | 139 / 20 | 141 / 25 |
+| Top half | 141 / 25 | 141 / 25 |
+| Top three quarters | 262 / 30 | 301 / 30 |
+
+The comparison scores the same lines in both columns, so the lines
+above the cut read as well as on the whole picture. To choose the
+margin, cuts were drawn through text lines (2,912 cuts on 728 lines).
+A 4-row margin let 3 wrong calls through, and a 2-row margin let 10
+through.
+
+Simulated through the live decoder on 80 card recordings, correct
+callsigns first appeared at a median of 56% of the way through the
+picture (quartiles 25% and 59%). Over all live reads, 83 distinct
+correct calls and 11 distinct wrong calls were shown at some point,
+mostly 0/8/9 confusions such as KD9YTE for KD0YTE. The full read
+replaces them. `training/textnet/live_study.py` runs the cut-picture
+comparison.
+
 ## Phases
 
 0. Bench harness: a corpus variant with a callsign overlay, OCR metrics,

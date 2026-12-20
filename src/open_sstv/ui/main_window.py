@@ -589,6 +589,7 @@ class MainWindow(QMainWindow):
     _request_rx_reset = Signal()
     #: (gallery key, PIL image, station IDs, (likely, recent) calls) → ``TextReadWorker.read``.
     _request_text_read = Signal(int, object, object, object)
+    _request_live_text_read = Signal(int, object, int, object)
     #: Fires on app close to stop the RxWorker's wall-clock watchdog QTimer
     #: on its owning thread. Without it, the timer is still active when
     #: ``_rx_thread.quit()`` returns and the later destructor on the GUI
@@ -958,6 +959,15 @@ class MainWindow(QMainWindow):
         self._heard: list[str] = []
         self._heard_count: dict[str, int] = {}
         self._capture_image_key: int | None = None
+        #: Live text reading of the picture being received. Each read's key
+        #: is ``-_live_gen``, which changes with every new picture, so a late
+        #: answer for an earlier picture is dropped. At most one read runs at
+        #: a time (``_live_busy``); ``_live_rows`` is the row count at the
+        #: last read.
+        self._live_gen = 1
+        self._live_rows = 0
+        self._live_busy = False
+        self._live_text: object = None
 
         # --- Radio panel (toolbar strip above TX/RX) ---
         self._radio_panel = RadioPanel(self)
@@ -1255,6 +1265,8 @@ class MainWindow(QMainWindow):
         # RX worker -> UI.
         self._rx_worker.image_started.connect(self._rx_panel.show_image_started)
         self._rx_worker.image_progress.connect(self._rx_panel.show_image_progress)
+        self._rx_worker.image_progress.connect(self._read_live_picture)
+        self._rx_worker.image_started.connect(self._new_live_picture)
         self._rx_worker.rx_audio_ready.connect(self._on_rx_audio_ready)
         self._rx_worker.image_complete.connect(self._rx_panel.show_image_complete)
         self._rx_worker.image_complete.connect(self._on_rx_image_complete)
@@ -1999,21 +2011,66 @@ class MainWindow(QMainWindow):
             # Offline decodes come with their planes; live ones with the recording.
             info[RECORDING_INFO_KEY] = (recording[0], recording[1], mode)
 
+    def _start_text_reader(self) -> None:
+        """Start the text-reading thread, at the first request."""
+        if self._text_thread is not None:
+            return
+        thread = QThread(self)
+        thread.setObjectName("text-read-thread")
+        worker = TextReadWorker()
+        worker.moveToThread(thread)
+        self._request_text_read.connect(worker.read)
+        self._request_live_text_read.connect(worker.read_partial)
+        worker.text_read.connect(self._on_picture_text)
+        thread.finished.connect(worker.deleteLater)
+        self._text_thread, self._text_worker = thread, worker
+        thread.start()
+
     def _request_picture_text(self, key: int, image: object, station_ids: object) -> None:
         """Queue a text read of received image ``key`` (``rx_read_text``)."""
         if not self._config.rx_read_text or self._closing:
             return
-        if self._text_thread is None:
-            thread = QThread(self)
-            thread.setObjectName("text-read-thread")
-            worker = TextReadWorker()
-            worker.moveToThread(thread)
-            self._request_text_read.connect(worker.read)
-            worker.text_read.connect(self._on_picture_text)
-            thread.finished.connect(worker.deleteLater)
-            self._text_thread, self._text_worker = thread, worker
-            thread.start()
+        self._start_text_reader()
         self._request_text_read.emit(key, image, station_ids, self._likely_calls())
+
+    #: Fraction of the picture's rows that must arrive since the last read
+    #: before it is read again (the previous read must also have finished).
+    LIVE_READ_STEP = 1 / 16
+
+    @Slot()
+    def _new_live_picture(self, *_args: object) -> None:
+        """Discard the live text and start a new live-reading generation."""
+        self._live_gen += 1
+        self._live_rows = 0
+        self._live_text = None
+        self._rx_panel.set_live_text(None)
+
+    @Slot(object, object, int, int, int)
+    def _read_live_picture(
+        self, image: object, mode: object, vis_code: int, lines_decoded: int, lines_total: int,
+    ) -> None:
+        """Read the live picture if enough new rows have arrived.
+
+        Needs ``LIVE_READ_STEP`` of the picture (at least 8 rows) since the
+        last read and no read still running. Requests
+        ``text_reading.read_partial_text`` on a copy of the image.
+        """
+        if not self._config.rx_read_text or self._closing or lines_total <= 0:
+            return
+        height = getattr(image, "height", 0)
+        rows = lines_decoded * height // lines_total
+        if rows < self._live_rows:  # a new picture began without a VIS header
+            self._new_live_picture()
+        if self._live_busy or rows - self._live_rows < max(8, height * self.LIVE_READ_STEP):
+            return
+        try:
+            rgb = np.array(image.convert("RGB"))  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 — no read this time
+            return
+        self._live_rows = rows
+        self._live_busy = True
+        self._start_text_reader()
+        self._request_live_text_read.emit(-self._live_gen, rgb, rows, self._likely_calls())
 
     #: How many recently heard callsigns help read the next pictures.
     HEARD_MAX = 50
@@ -2054,6 +2111,12 @@ class MainWindow(QMainWindow):
     @Slot(int, object)
     def _on_picture_text(self, key: int, text: object) -> None:
         """Show what was read on received image ``key`` and offer its call to the log form."""
+        if key < 0:  # a read of the picture being received
+            self._live_busy = False
+            if key == -self._live_gen and not self._closing and text is not None:
+                self._live_text = text
+                self._rx_panel.set_live_text(text)
+            return
         if self._closing or not hasattr(text, "sender_call"):
             return
         sender = text.sender_call(self._config.callsign or "")
@@ -3363,6 +3426,7 @@ class MainWindow(QMainWindow):
         # before the queued reset() slot clears the buffer on the worker thread.
         self._rx_worker.request_cancel()
         self._request_rx_reset.emit()
+        self._new_live_picture()
         self._rx_panel.set_status("Cleared — waiting for VIS header.")
 
     def _build_save_context(
@@ -3516,6 +3580,13 @@ class MainWindow(QMainWindow):
         # Phase 5: read the image's text (the RX panel has just added it to
         # the gallery: it is connected to ``image_complete`` first).
         image_key = self._rx_panel.latest_image_key()
+        # Keep the live text outlined until the full read replaces it. The
+        # live text gives no sender, and only the full read (with audio)
+        # fills the log form.
+        live = self._live_text
+        self._new_live_picture()
+        if not offline and getattr(live, "shown", ()):
+            self._rx_panel.set_picture_text(image_key, live, None)
         self._keep_audio_for_text(pil_image, pending_audio, mode)
         self._last_rx_image = (image_key, pil_image)
         self._request_picture_text(image_key, pil_image, [])

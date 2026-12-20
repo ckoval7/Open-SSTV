@@ -276,11 +276,46 @@ def test_pictures_are_read_with_the_calls_they_may_well_show(
     assert likely == ["VE2JCW"] and "W9HINT" not in recent and "W7ONCE" not in recent
 
 
+def _progress(window: MainWindow, image: Image.Image, lines: int) -> None:
+    """A tick of live receive: ``lines`` of 256 are in."""
+    window._rx_panel.show_image_progress(image, Mode.MARTIN_M1, 44, lines, 256)
+    window._read_live_picture(image, Mode.MARTIN_M1, 44, lines, 256)
+
+
+def test_the_picture_being_received_is_read_as_it_comes_in(
+        window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:
+    window._config.rx_capture_prompt = "never"
+    asked: list = []
+    monkeypatch.setattr(window, "_request_live_text_read",
+                        MagicMock(emit=lambda *a: asked.append(a)))
+    monkeypatch.setattr(window, "_request_text_read", MagicMock())
+    img = _image()
+    _progress(window, img, 8)  # too few rows yet
+    _progress(window, img, 32)
+    _progress(window, img, 64)  # the first read is not back: wait for it
+    assert [a[2] for a in asked] == [32]
+    key = asked[0][0]
+    window._on_picture_text(key, _text("CQ DE W1XYZ"))
+    assert "Text so far" in window._rx_panel._read_label.text()
+    _progress(window, img, 64)
+    assert [a[2] for a in asked] == [32, 64]
+
+    # the picture ends; its last live read comes back too late to show
+    gallery_key = _receive(window, img)
+    window._on_picture_text(key, _text("CQ DE K3ABC"))
+    assert window._rx_panel.image_info(gallery_key)[2].summary() == "CQ DE W1XYZ"
+    assert window._rx_panel.image_info(gallery_key)[1] is None  # the full read names the sender
+    assert "Text so far" not in window._rx_panel._read_label.text()
+    _progress(window, img, 32)  # the next picture is read anew
+    assert asked[-1][2] == 32 and asked[-1][0] != key
+
+
 def test_reading_text_can_be_turned_off(window: MainWindow,
                                         monkeypatch: pytest.MonkeyPatch) -> None:
     window._config.rx_read_text = False
     window._config.rx_capture_prompt = "never"
     _receive(window, _image())
+    _progress(window, _image(), 128)
     assert window._text_thread is None
 
 
@@ -296,6 +331,18 @@ def test_received_text_reaches_the_gallery(window: MainWindow, qtbot) -> None:
 
 
 # --- workers -----------------------------------------------------------------
+
+
+def test_text_worker_always_answers_a_live_read(qapp, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*a, **k):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr("open_sstv.ml.text_reading.read_partial_text", boom)
+    worker = TextReadWorker()
+    got: list = []
+    worker.text_read.connect(lambda k, t: got.append((k, t)))
+    worker.read_partial(-3, _image(), 100)
+    assert got == [(-3, None)]
 
 
 def test_decode_audio_sends_each_images_station_ids(qapp, monkeypatch: pytest.MonkeyPatch,

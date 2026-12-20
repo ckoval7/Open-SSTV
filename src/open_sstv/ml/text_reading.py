@@ -32,6 +32,13 @@ AUDIO_INFO_KEY = "open_sstv.audio_planes"
 #: keeps that under ``RESTORED_INFO_KEY`` and drops the recording.
 RECORDING_INFO_KEY = "open_sstv.recording"
 RESTORED_INFO_KEY = "open_sstv.restored_copy"
+#: Margin, in rows, for a picture 256 rows tall (scaled with picture
+#: height). While a picture is coming in, lines ending within this many rows
+#: of the last row received are skipped, since they may be only partly
+#: painted. With cuts drawn through the card corpus's text lines, a 4-row
+#: margin let 3 wrong calls through in 2,912 cuts, and a 2-row margin let 10
+#: through.
+LIVE_MARGIN = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +132,34 @@ def read_picture_text(image: object,
     return PictureText(tuple(_moved(r, copy.dy, copy.dx, w, h) for r in reads))
 
 
+def read_partial_text(image: object, rows: int,
+                      likely_calls: Sequence[str] = (),
+                      recent_calls: Sequence[str] = ()) -> PictureText | None:
+    """Read the text on the first ``rows`` rows of a picture still being received.
+
+    ``image`` is a PIL image or an ``(H, W, 3)`` array of the picture's full
+    size. Lines ending within ``LIVE_MARGIN`` rows (scaled to the picture's
+    height) of row ``rows`` are left out until more of the picture is in.
+    No station IDs or audio planes are used, since they arrive after the
+    picture. ``likely_calls`` and ``recent_calls`` work as in
+    ``read_picture_text``. Returns ``None`` if the TextNet weights are
+    missing.
+    """
+    from open_sstv.ml.textnet import load_weights  # noqa: PLC0415
+
+    weights = load_weights()
+    if weights is None:
+        return None
+    rgb = np.asarray(image.convert("RGB") if hasattr(image, "convert") else image)  # type: ignore[union-attr]
+    rows = min(max(int(rows), 0), rgb.shape[0])
+    margin = max(LIVE_MARGIN, round(LIVE_MARGIN * rgb.shape[0] / 256))
+    if rows <= margin:
+        return PictureText(())
+    reads = read_text(np.ascontiguousarray(rgb[:rows]), weights,
+                      likely_calls=likely_calls, recent_calls=recent_calls)
+    return PictureText(tuple(r for r in reads if r.box[3] <= rows - margin))
+
+
 def _restore(image: object, recording: object) -> object:
     """``audio_planes.restored_copy`` of a live picture, or ``None``."""
     from open_sstv.ml.audio_planes import restored_copy  # noqa: PLC0415
@@ -147,5 +182,5 @@ def _moved(read: TextRead, dy: int, dx: int, width: int, height: int) -> TextRea
     return replace(read, box=box)
 
 
-__all__ = ["AUDIO_INFO_KEY", "RECORDING_INFO_KEY", "RESTORED_INFO_KEY", "PictureText",
-           "read_picture_text"]
+__all__ = ["AUDIO_INFO_KEY", "LIVE_MARGIN", "RECORDING_INFO_KEY", "RESTORED_INFO_KEY",
+           "PictureText", "read_partial_text", "read_picture_text"]

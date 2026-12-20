@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from open_sstv.core.station_id import StationId
 from open_sstv.ml import textnet
-from open_sstv.ml.text_reading import PictureText, read_picture_text
+from open_sstv.ml.text_reading import PictureText, read_partial_text, read_picture_text
 
 needs_weights = pytest.mark.skipif(textnet.load_weights() is None, reason="TextNet weights missing")
 
@@ -53,6 +53,24 @@ def test_reads_a_picture_and_finds_the_sender() -> None:
     assert pt is not None
     assert pt.summary() == "CQ DE K3ABX"
     assert pt.sender_call() == "K3ABX"
+
+
+@needs_weights
+def test_a_picture_coming_in_is_read_only_above_the_last_rows() -> None:
+    img = Image.new("RGB", (320, 256), (40, 60, 90))
+    draw = ImageDraw.Draw(img)
+    font = ImageFont.load_default(size=32)
+    draw.text((20, 40), "CQ DE K3ABX", font=font, fill=(255, 255, 255))
+    draw.text((20, 160), "W1XYZ", font=font, fill=(255, 255, 255))
+    rgb = np.asarray(img).copy()
+    rgb[130:] = 0  # as received so far
+    assert read_partial_text(rgb, 130).summary() == "CQ DE K3ABX"
+    # the second line half painted: left for the next read
+    rgb = np.asarray(img).copy()
+    rgb[178:] = 0
+    assert read_partial_text(rgb, 178).summary() == "CQ DE K3ABX"
+    assert read_partial_text(img, 256).summary() == "CQ DE K3ABX · W1XYZ"
+    assert read_partial_text(img, 2).reads == ()
 
 
 @needs_weights

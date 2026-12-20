@@ -97,6 +97,8 @@ class RxPanel(QWidget):
         # (None while a decode is in progress), and the text read on it.
         self._preview_key: int | None = None
         self._preview_text: object = None
+        #: What has been read so far on the picture being received.
+        self._live_text: object = None
 
         layout = QVBoxLayout(self)
 
@@ -363,19 +365,35 @@ class RxPanel(QWidget):
             self._update_preview_pixmap()
             self._refresh_read_label()
 
+    def set_live_text(self, text: object) -> None:
+        """Set the ``PictureText`` read so far on the picture being received.
+
+        Pass ``None`` to clear it. The text is outlined and listed only
+        while the live picture is on the preview.
+        """
+        self._live_text = text
+        if self._preview_key is None:
+            self._preview_text = text
+            self._update_preview_pixmap()
+            self._refresh_read_label()
+
     def _set_preview_key(self, key: int | None) -> None:
         self._preview_key = key
-        self._preview_text = self._gallery.info(key)[2]
+        self._preview_text = self._live_text if key is None else self._gallery.info(key)[2]
         self._refresh_read_label()
 
     def _refresh_read_label(self) -> None:
         id_call, _, text = self._gallery.info(self._preview_key)
+        live = self._preview_key is None
+        if live:
+            text = self._live_text
         parts = []
         if id_call:
             parts.append(f"Station ID: <b>{_call_link(id_call)}</b>")
         lines = [r.marked for r in getattr(text, "shown", ())]
         if lines:
-            parts.append("Text: " + " · ".join(_link_calls(t) for t in lines))
+            label = "Text so far: " if live else "Text: "
+            parts.append(label + " · ".join(_link_calls(t) for t in lines))
         self._read_label.setText(" &nbsp;·&nbsp; ".join(parts))
         self._read_label.setVisible(bool(parts))
 

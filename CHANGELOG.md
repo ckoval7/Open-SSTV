@@ -90,6 +90,14 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   After retraining on large letters in heavy noise, the reader identified
   about 10% more callsigns on test recordings at a similar misread rate.
   `open-sstv-decode --read-text` prints the lines it reads.
+  The text is also read while the picture is still coming in: about
+  every 1/16 of the rows, Open-SSTV reads the rows received so far and
+  outlines the lines on the live preview, so a callsign can appear
+  before the picture finishes. On 80 test recordings, correct callsigns
+  first appeared a median of 56% of the way through the picture. Some
+  wrong calls show up too (83 distinct correct and 11 distinct wrong
+  over all live reads, mostly 0, 8 and 9 mixed up); the full read
+  replaces them when the picture finishes.
 - **Unsure characters are marked.** When enough of a line is clear,
   the preview and `open-sstv-decode --read-text` show a `?` for each
   doubtful character. The preview outlines the line in amber. Click a
