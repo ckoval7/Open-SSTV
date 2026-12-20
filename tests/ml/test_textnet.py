@@ -262,3 +262,14 @@ def test_big_text_is_found_at_half_scale(monkeypatch) -> None:
     assert (160, 220, 280, 232) in boxes
     assert (0, 8, 280, 72) in boxes
     assert len(boxes) == 2
+
+
+def test_box_edges_can_sit_between_cell_centres() -> None:
+    from open_sstv.ml import textnet as tn
+
+    p = np.zeros((10, 10), np.float32)
+    p[3:6, 2:8] = 0.9
+    p[2, 2:8], p[6, 2:8] = 0.3, 0.6
+    assert tn.boxes_from_map(p, (40, 40))[0][0] == (8, 12, 32, 28)  # outer cell sides
+    assert tn.boxes_from_map(p, (40, 40), edge=0.5)[0][0] == (8, 11, 32, 27)
+    assert tn.boxes_from_map(p, (40, 40), edge=0.7)[0][0] == (8, 12, 32, 25)

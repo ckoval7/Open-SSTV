@@ -17,6 +17,7 @@ from PIL import Image
 from open_sstv.ml import textnet as tn
 
 MARGIN = 0.6  # of the box height, kept around each patch for jitter
+SNAP_P = 0.5  # share of training boxes snapped out to the detector's cell grid
 MIN_NCC = 0.4  # decodes aligned worse than this are failures, not hard examples
 
 
@@ -88,5 +89,12 @@ def jitter_crop(patch: np.ndarray, box, rng: np.random.Generator | None, audio=N
             s = rng.uniform(0.75, 1.3)
             cx = (x0 + x1) / 2
             x0, x1 = cx - (cx - x0) * s, cx + (x1 - cx) * s
+        if rng.random() < SNAP_P:  # out to the detector's cell grid, as its boxes come
+            g = tn.DET_STRIDE
+            ox, oy = rng.integers(0, g, 2)
+            x0, y0 = np.floor((x0 - ox) / g) * g + ox, np.floor((y0 - oy) / g) * g + oy
+            x1, y1 = np.ceil((x1 - ox) / g) * g + ox, np.ceil((y1 - oy) / g) * g + oy
+            if rng.random() < 0.3:  # a map a cell too tall
+                y0, y1 = (y0 - g, y1) if rng.random() < 0.5 else (y0, y1 + g)
     box = (int(round(x0)), int(round(y0)), int(round(max(x1, x0 + 4))), int(round(max(y1, y0 + 4))))
     return tn.crop_line(patch, box, audio)

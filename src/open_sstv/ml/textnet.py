@@ -46,6 +46,7 @@ REC_IN_AUDIO = 4 + 9 + 2  # picture, audio planes (``ml.audio_planes``), two fla
 DET_STRIDE = 4  # picture pixels per detector cell
 DET_IN_AUDIO = 4 + 3 * 4 + 6 + 2  # picture, ``AudioPlanes.dense``, two flags (see ``det_input``)
 DET_THRESHOLD = 0.5
+BOX_EDGE: float | None = None  # map level a box's top and bottom are drawn at (``boxes_from_map``)
 MERGE_GAP = 0.8  # of the line height: word spaces are 0.3-0.6
 GRAMMAR_WEIGHT = 1.0
 # A reading at or above this confidence is shown as read; below it, as a
@@ -288,7 +289,8 @@ def merge_boxes(boxes: list[tuple[tuple[int, int, int, int], float]], gap: float
 
 
 def boxes_from_map(prob: NDArray, shape: tuple[int, int], threshold: float = DET_THRESHOLD,
-                   min_cells: int = 3) -> list[tuple[tuple[int, int, int, int], float]]:
+                   min_cells: int = 3, edge: float | None = None
+                   ) -> list[tuple[tuple[int, int, int, int], float]]:
     """Connected regions of ``prob`` above ``threshold`` as picture boxes with their mean score.
 
     Regions on one row separated by less than a word space are joined
@@ -305,10 +307,33 @@ def boxes_from_map(prob: NDArray, shape: tuple[int, int], threshold: float = DET
         if cells.sum() < min_cells:
             continue
         ys, xs = sl
-        box = (xs.start * DET_STRIDE, ys.start * DET_STRIDE,
-               min(shape[1], xs.stop * DET_STRIDE), min(shape[0], ys.stop * DET_STRIDE))
+        y0, y1 = ys.start * DET_STRIDE, ys.stop * DET_STRIDE
+        if edge is not None:
+            y0, y1 = _edges(prob[:, xs].max(axis=1), ys.start, ys.stop, edge)
+        box = (xs.start * DET_STRIDE, max(0, y0),
+               min(shape[1], xs.stop * DET_STRIDE), min(shape[0], y1))
         out.append((box, float(prob[sl][cells].mean())))
     return merge_boxes(out)
+
+
+def _edges(profile: NDArray, r0: int, r1: int, level: float) -> tuple[int, int]:
+    """Top and bottom picture rows of a region spanning cell rows ``r0:r1``,
+    where its row profile crosses ``level`` (between cell centres, linearly).
+
+    A cell is text when its centre is (``train_det.target``), so an edge
+    lies between the centres of the last cell in and the first one out,
+    not on the outer side of the last cell in.
+    """
+    s = DET_STRIDE
+
+    def cross(inside: int, outside: int) -> float:
+        a = float(profile[inside])
+        b = float(profile[outside]) if 0 <= outside < len(profile) else 0.0
+        f = 0.5 if a <= b else float(np.clip((a - level) / (a - b), 0.0, 1.0))
+        return (inside + 0.5 + f * (outside - inside)) * s
+
+    hot = [r for r in range(r0, r1) if profile[r] >= level] or list(range(r0, r1))
+    return int(np.floor(cross(hot[0], hot[0] - 1))), int(np.ceil(cross(hot[-1], hot[-1] + 1)))
 
 
 BIG_TEXT_MIN_H = 24  # picture rows; half-scale boxes shorter than this are dropped
@@ -335,13 +360,13 @@ def detect_boxes(det: rt.Weights, rgb: NDArray,
     added. ``audio`` are the picture's audio planes, halved with it.
     """
     h, w = rgb.shape[:2]
-    boxes = [b for b, _ in boxes_from_map(detect_map(det, rgb, audio), (h, w))]
+    boxes = [b for b, _ in boxes_from_map(detect_map(det, rgb, audio), (h, w), edge=BOX_EDGE)]
     if h >= 64 and w >= 64:
         hh, hw = h // 2, w // 2
         half = rgb[:hh * 2, :hw * 2].reshape(hh, 2, hw, 2, 3).mean(axis=(1, 3))
         small = audio.half() if audio is not None else None
         half_map = detect_map(det, np.round(half).astype(np.uint8), small)
-        for b, _ in boxes_from_map(half_map, (hh, hw)):
+        for b, _ in boxes_from_map(half_map, (hh, hw), edge=BOX_EDGE):
             big = (2 * b[0], 2 * b[1], min(w, 2 * b[2]), min(h, 2 * b[3]))
             if big[3] - big[1] < BIG_TEXT_MIN_H:
                 continue
