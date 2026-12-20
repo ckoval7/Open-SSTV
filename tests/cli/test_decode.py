@@ -315,6 +315,7 @@ def test_cli_steer_reaches_deep_search(
 ) -> None:
     seen: list = []
     monkeypatch.setattr("open_sstv.core.deep_search.deep_search",
-                        lambda x, fs, denoise=True, steer=False: seen.append(steer) or [])
+                        lambda x, fs, denoise=True, steer=False, audio_planes=False:
+                        seen.append(steer) or [])
     decode_main([str(robot36_wav), "--deep", "--steer", "-o", str(tmp_path / "o.png")])
     assert seen == [True]

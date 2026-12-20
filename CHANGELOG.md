@@ -69,7 +69,12 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Callsign field in the Log QSO dialog; a station ID replaces it, a
   callsign you typed is never replaced. Click a callsign on the preview,
   or in the list under it, to put it in ToCall. A station ID confirms only
-  its own callsign, not the rest of a line read without confidence. About
+  its own callsign, not the rest of a line read without confidence. When
+  you use **Decode Audio** or `open-sstv-decode --deep --read-text`, the
+  reader also uses the recorded audio (how the tone behaved within each
+  pixel and how steady the signal was), which cuts confident callsign
+  misreads by about a fifth on the test recordings. Live receive still
+  reads from the picture alone, as before. About
   one confident line in nine is misread, so check the callsign before
   saving. Turn it off with
   **Read text on received images** (Settings → Audio → Receive).

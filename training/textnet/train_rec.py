@@ -69,7 +69,7 @@ class ByWidth(Sampler):
 
 def collate(items):
     w = max(x.shape[-1] for x, _, _ in items)
-    xs = torch.zeros(len(items), 4, tn.CROP_H, w)
+    xs = torch.zeros(len(items), items[0][0].shape[0], tn.CROP_H, w)
     for k, (x, _, _) in enumerate(items):
         xs[k, :, :, : x.shape[-1]] = x
     in_len = torch.tensor([x.shape[-1] // tn.REC_STRIDE for x, _, _ in items])

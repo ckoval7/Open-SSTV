@@ -113,7 +113,7 @@ distributions are averaged before the offset is chosen.
   model per 256-line image in NumPy, against several seconds for the
   restore itself.
 
-### TextNet: detect and read (105k + 2 × 758k params, 6.5 MB)
+### TextNet: detect and read (105k + 2 × 760k params, 6.5 MB)
 
 - **Detector:** a small FCN over RGBL (two stride-2 convolutions, then
   dilated residual blocks) gives a text heatmap at a quarter of the picture's
@@ -896,9 +896,62 @@ per channel changed the validation exact-match rate from 0.420 to 0.419.
 Scores on the card and meme holdouts stayed flat, and the reader still
 returned KA0RC. We discarded that model.
 
-As of 19 Dec 2026, retraining was underway on 20,000 synthetic Martin
-and Scottie transmissions from −8 to +6 dB (`make_data --profile rgb_weak`).
-Results were pending.
+Retraining on 20,000 synthetic Martin and Scottie transmissions from
+−8 to +6 dB (`make_data --profile rgb_weak`, recognizer run 6) raised
+exact reads on that profile's hold-out from 0.24–0.25 to 0.26, but
+confident callsigns on the card corpus went from 24 wrong to 38. It was
+not shipped; the audio-plane models below replaced it.
+
+## Audio planes in the recognizer (19 Dec 2026)
+
+The decoded picture keeps one value per pixel. The audio carries more:
+how the tone moved inside the pixel and how steady the signal was.
+`ml/audio_planes.py` cuts that from the same scans the decoder read
+(`restore.read_scans`, after colour alignment and steering) and lays it on
+the picture's grid, per colour scan (R, G, B or Y, Cr, Cb):
+
+- `hi`: the tone mean over 4 sub-windows per pixel (4× horizontal
+  detail);
+- `spread`: the tone's standard deviation inside the pixel (FM noise);
+- `level`: the envelope against the picture's median (fades, QRN).
+
+The recognizer takes 15 channels: RGBL, the 9 planes and two flags
+(RGB or YCC audio). `textnet.fit_crop` drops or zero-pads channels, so a
+4-channel model and a picture without audio both still work.
+`model.widen_input` starts the new channels at zero weight; training
+drops the audio on 20 % of lines (`--drop-audio`) and synthetic lines
+have none. Planes cost about 0.27 s per picture. **Decode Audio** and
+`open-sstv-decode --deep --read-text` pass them; live receive does not
+yet, so it reads without audio.
+
+Data: the same 20,000 `rgb_weak` transmissions regenerated with
+`make_data --audio --keep` (19,000 train, 12,781 with planes; seeds
+60019000–60019999 held out). `--keep` stores each fast decode's audio and
+whole-picture planes on the generation box for a later detector.
+
+Recognizer runs 7a/7b (from runs 3 and 4, 12 epochs, beam + grammar):
+
+| model | tn_val exact / CER | rgb_weak hold-out exact (<0 dB) |
+|---|---|---|
+| run 3 / run 4 (shipped before) | 0.420 / 0.352, 0.425 / 0.351 | 0.242 (0.149), 0.252 (0.165) |
+| run 6 (picture only) | 0.425 / 0.343 | 0.258–0.264 (0.170) |
+| run 7, audio withheld | | 0.257–0.260 (0.162–0.171) |
+| run 7, with audio | 0.425 / 0.343, 0.423 / 0.346 | 0.273 (0.183–0.186) |
+
+Card corpus, re-decoded with today's decoder (the baseline moved with
+it), end to end, ensemble of two:
+
+| | exact | confident lines | of those, exact | confident callsigns right / wrong |
+|---|---|---|---|---|
+| runs 3 + 4 | 0.183 | 10.9 % | 85 % | 287 / 29 |
+| runs 6 | 0.188 | 12.3 % | 86 % | 324 / 34 |
+| runs 7, audio withheld | 0.188 | 11.0 % | 85 % | 288 / 30 |
+| runs 7, with audio | 0.188 | 10.7 % | 88 % | 284 / 24 |
+
+Memes (picture only): confident callsigns 10 → 11, none wrong. Runs 7
+ship as `textnet_rec.npz` / `textnet_rec2.npz`: with audio they make a
+fifth fewer confident wrong callsigns (24 against 29) for about the same
+number of right ones, and without it they match the old models.
 
 ## Phases
 

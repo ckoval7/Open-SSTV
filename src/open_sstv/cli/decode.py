@@ -234,7 +234,13 @@ def _main_deep(args: argparse.Namespace, samples: np.ndarray, fs: int) -> int:
     from open_sstv.core.deep_search import deep_search  # noqa: PLC0415
     from open_sstv.core.modes import MODE_TABLE  # noqa: PLC0415
 
-    found = deep_search(samples, fs, denoise=not args.no_denoise, steer=args.steer)
+    planes = False
+    if args.read_text:
+        from open_sstv.ml.textnet import wants_audio  # noqa: PLC0415
+
+        planes = wants_audio()
+    found = deep_search(samples, fs, denoise=not args.no_denoise, steer=args.steer,
+                        audio_planes=planes)
     if not found:
         print("sstv-app-decode: no SSTV image found", file=sys.stderr)
         _print_fsk_scan(samples, fs, args.quiet)
@@ -257,6 +263,10 @@ def _main_deep(args: argparse.Namespace, samples: np.ndarray, fs: int) -> int:
             for sid in img.station_ids:
                 print(f"sstv-app-decode: station ID after {path.name}: {_describe_id(sid)}")
         if args.read_text:
+            if img.audio is not None:
+                from open_sstv.ml.text_reading import AUDIO_INFO_KEY  # noqa: PLC0415
+
+                img.image.info[AUDIO_INFO_KEY] = img.audio
             _print_text(img.image, path, img.station_ids)
     return 0
 
