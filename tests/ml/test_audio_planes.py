@@ -144,7 +144,7 @@ def test_live_pictures_are_read_from_a_restored_copy(monkeypatch: pytest.MonkeyP
     picture = decode_wav(x, FS).image
     seen: list = []
 
-    def fake_read(rgb, w, known_calls=(), audio=None):
+    def fake_read(rgb, w, audio=None, **calls):
         seen.append((rgb, audio))
         return [TextRead("K3ABC", (0, 0, 40, 16), 0.95, -1.0, 1.0, 0.9)]
     monkeypatch.setattr(trd, "read_text", fake_read)
@@ -167,7 +167,7 @@ def test_a_recording_without_the_picture_falls_back_to_the_picture(
     from open_sstv.ml import text_reading as trd
 
     seen: list = []
-    monkeypatch.setattr(trd, "read_text", lambda rgb, w, known_calls=(), audio=None:
+    monkeypatch.setattr(trd, "read_text", lambda rgb, w, audio=None, **calls:
                         seen.append((rgb.shape, audio)) or [])
     monkeypatch.setattr("open_sstv.ml.textnet.load_weights", lambda: object())
     picture = Image.new("RGB", (320, 256))

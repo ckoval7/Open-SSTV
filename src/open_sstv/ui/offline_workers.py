@@ -181,16 +181,19 @@ class TextReadWorker(QObject):
     #: ``(key, PictureText)``: ``key`` is the caller's id for the image.
     text_read = Signal(int, object)
 
-    @Slot(int, object, object)
-    def read(self, key: int, image: object, station_ids: object) -> None:
-        """Read ``image``; ``station_ids`` (a list of ``StationId``) are hints."""
+    @Slot(int, object, object, object)
+    def read(self, key: int, image: object, station_ids: object, calls: object = None) -> None:
+        """Read ``image``; ``station_ids`` (a list of ``StationId``) are hints,
+        ``calls`` a ``(likely, recent)`` pair of callsign lists the picture
+        may well show (``read_picture_text``)."""
         from open_sstv.core.station_id import StationId  # noqa: PLC0415
         from open_sstv.ml.text_reading import read_picture_text  # noqa: PLC0415
 
         ids = [s for s in station_ids if isinstance(s, StationId)] if isinstance(
             station_ids, (list, tuple)) else []
         try:
-            got = read_picture_text(image, ids)
+            likely, recent = calls if isinstance(calls, tuple) and len(calls) == 2 else ((), ())
+            got = read_picture_text(image, ids, list(likely), list(recent))
         except Exception:  # noqa: BLE001 — a failed read must not reach the GUI
             _log.exception("text reading failed")
             return

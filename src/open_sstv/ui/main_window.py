@@ -587,8 +587,8 @@ class MainWindow(QMainWindow):
     #: Routes the "Clear" action to RxWorker.reset() via a queued connection
     #: so the reset runs on the RX decode thread, not the GUI thread.
     _request_rx_reset = Signal()
-    #: (gallery key, PIL image, station IDs) → ``TextReadWorker.read``.
-    _request_text_read = Signal(int, object, object)
+    #: (gallery key, PIL image, station IDs, (likely, recent) calls) → ``TextReadWorker.read``.
+    _request_text_read = Signal(int, object, object, object)
     #: Fires on app close to stop the RxWorker's wall-clock watchdog QTimer
     #: on its owning thread. Without it, the timer is still active when
     #: ``_rx_thread.quit()`` returns and the later destructor on the GUI
@@ -953,6 +953,10 @@ class MainWindow(QMainWindow):
         self._text_thread: QThread | None = None
         self._text_worker: TextReadWorker | None = None
         self._last_rx_image: tuple[int, PILImage] | None = None
+        #: Callsigns heard this session, newest first, and how often:
+        #: trusted station IDs and confident text reads (``_likely_calls``).
+        self._heard: list[str] = []
+        self._heard_count: dict[str, int] = {}
         self._capture_image_key: int | None = None
 
         # --- Radio panel (toolbar strip above TX/RX) ---
@@ -1948,6 +1952,7 @@ class MainWindow(QMainWindow):
         calls = callsigns(found)
         if not calls:
             return
+        self._note_heard(calls, weight=2)
         kinds = " + ".join(
             sorted({s.kind.upper() for s in found if s.trusted and calls[0] in s.calls})
         )
@@ -2008,7 +2013,43 @@ class MainWindow(QMainWindow):
             thread.finished.connect(worker.deleteLater)
             self._text_thread, self._text_worker = thread, worker
             thread.start()
-        self._request_text_read.emit(key, image, station_ids)
+        self._request_text_read.emit(key, image, station_ids, self._likely_calls())
+
+    #: How many recently heard callsigns help read the next pictures.
+    HEARD_MAX = 50
+
+    def _note_heard(self, calls: list[str], weight: int = 1) -> None:
+        """Put ``calls`` at the front of the recently heard list, counting them."""
+        for c in reversed(calls):
+            if c in self._heard:
+                self._heard.remove(c)
+            self._heard.insert(0, c)
+            self._heard_count[c] = self._heard_count.get(c, 0) + weight
+        for c in self._heard[self.HEARD_MAX:]:
+            self._heard_count.pop(c, None)
+        del self._heard[self.HEARD_MAX:]
+
+    def _likely_calls(self) -> tuple[list[str], list[str]]:
+        """Callsigns a received picture may well show, as ``(likely,
+        recent)``: every call in the logbook, and the user's own with the
+        stations heard lately. A recent call may also fix a character the
+        reader was unsure of (``textnet.read_line``)."""
+        def clean(calls: list[str]) -> list[str]:
+            return list(dict.fromkeys(c.strip().upper() for c in calls if c.strip()))
+
+        # A call read on one picture may be a misread; read on two (or sent
+        # as a trusted ID) it is a station on the air. On the card corpus
+        # this kept a quarter of the wrong calls a single read let through.
+        heard = [c for c in self._heard if self._heard_count.get(c, 0) >= 2]
+        recent = clean(([self._config.callsign] if self._config.callsign else []) + heard)
+        logged: list[str] = []
+        book = self._logbook_coordinator
+        try:  # read the log only if there is one: never create it here
+            if book.store_is_open or book.db_path().exists():
+                logged = [row[0] for row in book.store.list_dedupe_fields()]
+        except Exception:  # noqa: BLE001 — a log that won't open just gives no hints
+            _log.debug("logbook calls unavailable for text reading", exc_info=True)
+        return clean(logged), recent
 
     @Slot(int, object)
     def _on_picture_text(self, key: int, text: object) -> None:
@@ -2016,6 +2057,9 @@ class MainWindow(QMainWindow):
         if self._closing or not hasattr(text, "sender_call"):
             return
         sender = text.sender_call(self._config.callsign or "")
+        # Calls a likely call vouched for are not new evidence of it.
+        self._note_heard([tk.text for r in text.confident if r.prior_match is None
+                          for tk in callsign.tokens(r.text) if tk.kind == "call"])
         self._rx_panel.set_picture_text(key, text, sender)
         dlg = self._capture_form_for(key)
         if dlg is not None and sender:

@@ -252,8 +252,28 @@ def test_station_ids_re_read_the_text_with_their_calls(window: MainWindow,
     monkeypatch.setattr(window, "_request_text_read", MagicMock(emit=lambda *a: asked.append(a)))
     key = _receive(window, _image())
     window._on_rx_station_ids([_id("K3ABC", trusted=False)])
-    assert [(k, len(ids)) for k, _, ids in asked] == [(key, 0), (key, 1)]
+    assert [(k, len(ids)) for k, _, ids, _ in asked] == [(key, 0), (key, 1)]
     assert window._rx_panel.image_info(key)[0] is None  # a hint is not shown as the call
+
+
+def test_pictures_are_read_with_the_calls_they_may_well_show(
+        window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user's own call, the stations heard lately and the log help the reader."""
+    window._config.rx_capture_prompt = "never"
+    store = window._logbook_coordinator.store
+    store.insert(QSO(direction="RX", callsign="ve2jcw", mode="Martin M1"))
+    window._on_rx_station_ids([_id("K3ABC")])  # trusted: heard
+    window._on_rx_station_ids([_id("W9HINT", trusted=False)])  # a hint is not heard
+    window._on_picture_text(0, _text("CQ DE W7ONCE"))  # read once: may be a misread
+    window._on_picture_text(0, _text("CQ DE W1XYZ"))
+    window._on_picture_text(1, _text("W1XYZ"))  # read twice: heard
+    asked: list = []
+    monkeypatch.setattr(window, "_request_text_read", MagicMock(emit=lambda *a: asked.append(a)))
+    _receive(window, _image())
+    likely, recent = asked[-1][3]
+    assert recent[0] == "N0CALL"
+    assert recent.index("W1XYZ") < recent.index("K3ABC")  # newest first
+    assert likely == ["VE2JCW"] and "W9HINT" not in recent and "W7ONCE" not in recent
 
 
 def test_reading_text_can_be_turned_off(window: MainWindow,

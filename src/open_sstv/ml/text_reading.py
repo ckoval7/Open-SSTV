@@ -86,11 +86,16 @@ class PictureText:
 
 
 def read_picture_text(image: object,
-                      station_ids: Iterable[StationId] = ()) -> PictureText | None:
+                      station_ids: Iterable[StationId] = (),
+                      likely_calls: Sequence[str] = (),
+                      recent_calls: Sequence[str] = ()) -> PictureText | None:
     """Read the text on ``image`` (a PIL image or an ``(H, W, 3)`` array).
 
     ``station_ids`` are the IDs read after the picture; all their calls,
     trusted or not, are hints (TextNet only takes one the pixels support).
+    ``likely_calls`` (the log) and ``recent_calls`` (the user's own,
+    stations heard lately) are callsigns the picture may well show
+    (``textnet.read_line``).
     A picture decoded from audio here can carry the audio behind its
     pixels (``ml.audio_planes``) in its PIL ``info`` under
     ``AUDIO_INFO_KEY``; a recognizer trained on them reads them too. A
@@ -106,17 +111,16 @@ def read_picture_text(image: object,
         return None
     rgb = np.asarray(image.convert("RGB") if hasattr(image, "convert") else image)  # type: ignore[union-attr]
     hints: Sequence[str] = callsigns(list(station_ids), trusted_only=False)
+    calls = {"known_calls": hints, "likely_calls": likely_calls, "recent_calls": recent_calls}
     info = getattr(image, "info", None)
     if not isinstance(info, dict):
-        return PictureText(tuple(read_text(rgb, weights, known_calls=hints)))
+        return PictureText(tuple(read_text(rgb, weights, **calls)))
     if RECORDING_INFO_KEY in info:
         info[RESTORED_INFO_KEY] = _restore(image, info.pop(RECORDING_INFO_KEY))
     copy = info.get(RESTORED_INFO_KEY)
     if copy is None:
-        audio = info.get(AUDIO_INFO_KEY)
-        return PictureText(tuple(read_text(rgb, weights, known_calls=hints,
-                                           audio=audio)))
-    reads = read_text(copy.rgb, weights, known_calls=hints, audio=copy.audio)
+        return PictureText(tuple(read_text(rgb, weights, audio=info.get(AUDIO_INFO_KEY), **calls)))
+    reads = read_text(copy.rgb, weights, audio=copy.audio, **calls)
     h, w = rgb.shape[:2]
     return PictureText(tuple(_moved(r, copy.dy, copy.dx, w, h) for r in reads))
 

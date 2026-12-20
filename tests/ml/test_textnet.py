@@ -273,3 +273,51 @@ def test_box_edges_can_sit_between_cell_centres() -> None:
     assert tn.boxes_from_map(p, (40, 40))[0][0] == (8, 12, 32, 28)  # outer cell sides
     assert tn.boxes_from_map(p, (40, 40), edge=0.5)[0][0] == (8, 11, 32, 27)
     assert tn.boxes_from_map(p, (40, 40), edge=0.7)[0][0] == (8, 12, 32, 25)
+
+
+def _torn(word: str, pos: int, alt: str, p: float, q: float) -> np.ndarray:
+    """``word`` with character ``pos`` read at ``p`` and ``alt`` at ``q`` there."""
+    rows = []
+    for i, c in enumerate(word):
+        row = np.full(tn.N_CLASSES, 0.005)
+        row[tn.CHARSET.index(c) + 1] = p if i == pos else 0.95
+        if i == pos:
+            row[tn.CHARSET.index(alt) + 1] = q
+        rows += [row / row.sum()] * 2 + [np.eye(tn.N_CLASSES)[0] * 0.95 + 0.05 / tn.N_CLASSES]
+    return np.log(np.array(rows))
+
+
+def test_a_likely_call_fixes_only_a_character_the_reader_doubted():
+    lp = _torn("K3ABC", 1, "8", 0.5, 0.4)
+    text, lp_read, _ = tn.rerank(tn.beam_search(lp))
+    chars = tn.char_confidence(lp, text)
+    assert text == "K3ABC" and chars[1] < tn.SURE_CHAR
+    assert tn.apply_priors(lp, text, lp_read, chars, [], ["K8ABC"])[::2] == ("K8ABC", "K8ABC")
+    # Only a recent call fixes: a logged one must match as read.
+    assert tn.apply_priors(lp, text, lp_read, chars, ["K8ABC"])[2] is None
+    # A sure character is never changed, however close the call.
+    assert tn.apply_priors(lp, text, lp_read, chars, [], ["K3ABD"])[2] is None
+    # Nor are two characters, nor a call of another length.
+    assert tn.apply_priors(lp, text, lp_read, chars, [], ["K8ABD", "K8AB"])[2] is None
+    # A reading equal to a likely call matches as it is.
+    assert tn.apply_priors(lp, text, lp_read, chars, ["k3abc"])[::2] == ("K3ABC", "K3ABC")
+
+
+def test_a_likely_call_needs_the_picture_to_back_it():
+    lp = _torn("K3ABC", 1, "8", 0.85, 0.03)  # 3 is unsure, but 8 has no support
+    text, lp_read, _ = tn.rerank(tn.beam_search(lp))
+    chars = tn.char_confidence(lp, text)
+    assert tn.apply_priors(lp, text, lp_read, chars, [], ["K8ABC"])[2] is None
+
+
+def test_a_likely_call_vouches_only_for_a_line_that_reads_well_enough(monkeypatch):
+    rgb = np.zeros((64, 320, 3), np.uint8)
+    good = _mixed([("_K_3_A_B_C_", 0.95)])  # line confidence 0.72
+    monkeypatch.setattr(tn, "read_logits", lambda rec, crop: good)
+    r = tn.read_line(rgb, (40, 20, 280, 44), rec=("stub",), likely_calls=["K3ABC"])
+    assert r is not None and r.prior_match == "K3ABC" and r.confident and r.id_match is None
+    assert not tn.read_line(rgb, (40, 20, 280, 44), rec=("stub",)).confident
+    poor = _mixed([("_K_3_A_B_C_", 0.9)])  # 0.50
+    monkeypatch.setattr(tn, "read_logits", lambda rec, crop: poor)
+    r = tn.read_line(rgb, (40, 20, 280, 44), rec=("stub",), likely_calls=["K3ABC"])
+    assert r is not None and r.prior_match is None and not r.confident

@@ -59,7 +59,8 @@ def test_reads_a_picture_and_finds_the_sender() -> None:
 def test_station_id_hints_reach_the_reader(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list = []
     monkeypatch.setattr("open_sstv.ml.text_reading.read_text",
-                        lambda rgb, w, known_calls=(), audio=None: seen.append(list(known_calls)) or [])
+                        lambda rgb, w, known_calls=(), audio=None, **calls:
+                        seen.append(list(known_calls)) or [])
     hint = StationId("cw", "DE K3ABC", ("K3ABC",), 1.0, 2.0, 0.5, trusted=False)
     read_picture_text(np.zeros((256, 320, 3), np.uint8), [hint])
     assert seen == [["K3ABC"]]

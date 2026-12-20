@@ -72,6 +72,16 @@ ID_EDITS = 2
 #: ... when the picture supports the call to within this many nats of the
 #: reading (calibrated in training/textnet/id_prior_study.py).
 ID_MARGIN = 4.0
+#: A recent callsign (the user's own, stations heard lately:
+#: ``recent_calls``) may change one character the reader was unsure of
+#: (below ``SURE_CHAR``) when the picture supports the call to within
+#: this many nats of the reading ...
+PRIOR_MARGIN = 1.0
+#: ... and a recent or likely call (the log: ``likely_calls``) vouches for
+#: a line that reads as it, at least this well. On the card corpus, with
+#: the card's calls among 2,000 random ones, none was vouched for wrongly
+#: (training/textnet/prior_study.py).
+PRIOR_CONFIDENT = 0.6
 REC_FILES = ("textnet_rec.npz", "textnet_rec2.npz")  # an ensemble; missing files are skipped
 DET_FILE = "textnet_det.npz"
 _LUMA = np.array([0.299, 0.587, 0.114], np.float32)
@@ -89,15 +99,16 @@ class TextRead:
     weakest: float  # lowest probability among the characters on the best path, 0–1
     id_match: str | None = None  # a station-ID callsign this line agrees with
     chars: tuple[float, ...] = ()  # each character's probability (``char_confidence``)
+    prior_match: str | None = None  # a likely callsign (``read_line``) that vouches for this line
 
     @property
     def confident(self) -> bool:
-        """True when a station ID confirms the reading, or it clears
+        """True when a station ID or a likely call confirms the reading, or it clears
         ``CONFIDENT`` and has ``MIN_CONFIDENT_CHARS`` characters.
 
         Show other readings as guesses or not at all.
         """
-        if self.id_match is not None:
+        if self.id_match is not None or self.prior_match is not None:
             return True
         return (self.confidence >= CONFIDENT
                 and len(self.text.replace(" ", "")) >= MIN_CONFIDENT_CHARS)
@@ -642,15 +653,62 @@ def apply_ids(logp: NDArray, text: str, log_prob: float, calls: Sequence[str],
     return best[1], best[0], best[2]
 
 
+def apply_priors(logp: NDArray, text: str, log_prob: float, chars: Sequence[float],
+                 calls: Sequence[str], fixers: Sequence[str] = (), margin: float = PRIOR_MARGIN
+                 ) -> tuple[str, float, str | None]:
+    """Match a reading against callsigns it may well show.
+
+    A word of ``text`` equal to one of ``calls`` or ``fixers`` is matched
+    as it is. A word one substitution from one of ``fixers`` is replaced by
+    it when the reader was unsure of that character (``chars`` below
+    ``SURE_CHAR``) and the line's CTC likelihood of the result is no more
+    than ``margin`` nats below the reading's. Only a few current calls
+    should fix: in a log full of calls a character apart, fixing turned
+    right reads into wrong ones (training/textnet/prior_study.py).
+    Returns the text, its log-likelihood, and the call matched (or ``None``).
+    """
+    words = text.split(" ")
+    fix = {callsign.normalize(c) for c in fixers}
+    match = {callsign.normalize(c) for c in calls} | fix
+    best: tuple[float, str, str] | None = None
+    pos = 0
+    for i, w in enumerate(words):
+        if w in match:
+            return text, log_prob, w
+        for k, ch in enumerate(w):
+            if len(chars) != len(text) or chars[pos + k] >= SURE_CHAR:
+                continue
+            for c in CHARSET[1:]:
+                if c == ch:
+                    continue
+                alt_w = w[:k] + c + w[k + 1:]
+                if alt_w not in fix:
+                    continue
+                alt = " ".join(words[:i] + [alt_w] + words[i + 1:])
+                lp = ctc_log_likelihood(logp, alt)
+                if lp >= log_prob - margin and (best is None or lp > best[0]):
+                    best = (lp, alt, alt_w)
+        pos += len(w) + 1
+    if best is None:
+        return text, log_prob, None
+    return best[1], best[0], best[2]
+
+
 def read_line(rgb: NDArray, box: tuple[int, int, int, int],
               rec: rt.Weights | tuple[rt.Weights, ...] | None = None, *,
               beam: int = 12, known_calls: Sequence[str] = (),
+              likely_calls: Sequence[str] = (), recent_calls: Sequence[str] = (),
               audio: AudioPlanes | None = None) -> TextRead | None:
     """Read the text in ``box``; ``None`` without recognizer weights.
 
     ``audio`` are the picture's audio planes (``ml.audio_planes``), when
     it was decoded from audio here. ``known_calls`` are callsigns from the station's FSK or CW ID; a
     reading close to one is checked against it (``apply_ids``).
+    ``likely_calls`` (the log) and ``recent_calls`` (the user's own,
+    stations heard lately) are callsigns the picture may well show: a
+    recent one may fix an unsure character, and either vouches for its
+    call when the line reads as it at ``PRIOR_CONFIDENT`` or better
+    (``apply_priors``).
     """
     rec = rec or _recognizers()
     if not rec:
@@ -676,8 +734,26 @@ def read_line(rgb: NDArray, box: tuple[int, int, int, int],
     chars = char_confidence(logp, text) if text else ()
     if match is not None and chars:
         chars = _vouch(text, chars, match)
+    prior = None
+    if match is None and (likely_calls or recent_calls) and text:
+        alt, alt_lp, prior = apply_priors(logp, text, lp, chars, likely_calls, recent_calls)
+        if prior is not None and math.exp(alt_lp / len(alt)) >= PRIOR_CONFIDENT:
+            text, lp, n = alt, alt_lp, len(alt)
+            g = callsign.score(text)
+            if math.exp(lp / n) < CONFIDENT and text != prior:
+                # Vouch for the call, not for the rest of a doubtful line.
+                narrow = _call_box(rgb, box, logp, text, prior)
+                if narrow is not None:
+                    nlogp = read_logits(rec, crop_line(rgb, narrow, audio))
+                    nlp = ctc_log_likelihood(nlogp, prior)
+                    return TextRead(prior, narrow, float(math.exp(nlp / len(prior))), float(nlp),
+                                    float(callsign.score(prior)), weakest(nlogp), None,
+                                    (1.0,) * len(prior), prior)
+            chars = _vouch(text, char_confidence(logp, text), prior)
+        else:
+            prior = None
     return TextRead(text, tuple(int(v) for v in box), float(math.exp(lp / n)), float(lp), float(g),
-                    weakest(logp), match, chars)
+                    weakest(logp), match, chars, prior)
 
 
 def _vouch(text: str, chars: tuple[float, ...], call: str) -> tuple[float, ...]:
@@ -716,7 +792,8 @@ def _call_box(rgb: NDArray, box: tuple[int, int, int, int], logp: NDArray, text:
 def read_text(rgb: NDArray,
               weights: tuple[rt.Weights, rt.Weights | tuple[rt.Weights, ...]] | None = None,
               *, min_confidence: float = 0.0, min_weakest: float = 0.0,
-              known_calls: Sequence[str] = (), audio: AudioPlanes | None = None) -> list[TextRead]:
+              known_calls: Sequence[str] = (), likely_calls: Sequence[str] = (),
+              recent_calls: Sequence[str] = (), audio: AudioPlanes | None = None) -> list[TextRead]:
     """Find and read every text line on ``rgb`` (``(H, W, 3)`` uint8), top to bottom.
 
     ``audio`` are the picture's audio planes, passed to ``read_line``.
@@ -724,7 +801,9 @@ def read_text(rgb: NDArray,
     Readings below ``min_confidence`` (the per-character geometric mean) or
     ``min_weakest`` (the doubtful-character score, ``TextRead.weakest``)
     are dropped. ``known_calls`` are callsigns from the sender's station
-    ID (``core.station_id``), passed to ``read_line``. Return an empty
+    ID (``core.station_id``); ``likely_calls`` (the log) and
+    ``recent_calls`` (the user's own, stations heard lately) callsigns the
+    picture may well show. All are passed to ``read_line``. Return an empty
     list when the weights are not shipped.
     """
     weights = weights or load_weights()
@@ -734,7 +813,8 @@ def read_text(rgb: NDArray,
     rgb = np.asarray(rgb)
     out = []
     for box in detect_boxes(det, rgb, audio):
-        r = read_line(rgb, box, rec, known_calls=known_calls, audio=audio)
+        r = read_line(rgb, box, rec, known_calls=known_calls, likely_calls=likely_calls,
+                      recent_calls=recent_calls, audio=audio)
         if r is not None and r.text and r.confidence >= min_confidence and r.weakest >= min_weakest:
             out.append(r)
     return sorted(out, key=lambda r: (r.box[1], r.box[0]))
@@ -756,8 +836,9 @@ def legibility(reads: list[TextRead]) -> float:
 
 __all__ = [
     "CHARSET", "CONFIDENT", "MIN_CONFIDENT_CHARS", "CROP_H", "ID_EDITS", "ID_MARGIN", "N_CLASSES",
-    "SHOW_SHARE", "SURE_CHAR", "char_confidence",
-    "TextRead", "align", "apply_ids", "beam_search", "boxes_from_map", "crop_line", "fit_crop",
+    "PRIOR_CONFIDENT", "PRIOR_MARGIN", "SHOW_SHARE", "SURE_CHAR", "char_confidence",
+    "TextRead", "align", "apply_ids", "apply_priors", "beam_search", "boxes_from_map",
+    "crop_line", "fit_crop",
     "wants_audio",
     "ctc_log_likelihood", "detect_map",
     "encode_label", "greedy", "label_ok", "legibility", "load_weights", "merge_boxes", "read_line",
