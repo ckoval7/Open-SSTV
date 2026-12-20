@@ -101,13 +101,12 @@ def voting(seed: int, count: int) -> None:
     for it in its:
         reads = _read(it, weights, recent_calls=[c for c in heard if seen[c] >= count])
         tot += _score(it, reads)
-        for r in reads:
-            if r.confident and r.prior_match is None:
-                for c in _calls(r.text):
-                    seen[c] = seen.get(c, 0) + 1
-                    if c in heard:
-                        heard.remove(c)
-                    heard.insert(0, c)
+        sure = {c for r in reads if r.confident and r.prior_match is None for c in _calls(r.text)}
+        for c in sure:  # one sighting per picture
+            seen[c] = seen.get(c, 0) + 1
+            if c in heard:
+                heard.remove(c)
+            heard.insert(0, c)
         for c in heard[50:]:
             seen.pop(c, None)
         del heard[50:]

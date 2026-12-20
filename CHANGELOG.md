@@ -82,6 +82,11 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   seconds to appear. About one confident line in nine is misread, so
   check the callsign before saving. Turn it off with
   **Read text on received images** (Settings → Audio → Receive).
+  Even in heavy noise, Open-SSTV marks a callsign as confident if it
+  matches yours, a logbook entry, or a station heard recently, and a
+  recently heard callsign can correct one uncertain character. On test
+  recordings of stations in the logbook, this roughly doubled the number
+  of confident callsign reads without adding any misreads.
   After retraining on large letters in heavy noise, the reader identified
   about 10% more callsigns on test recordings at a similar misread rate.
   `open-sstv-decode --read-text` prints the lines it reads.

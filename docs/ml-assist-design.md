@@ -1038,6 +1038,87 @@ threshold. Detection remains the bottleneck for large lettering in heavy
 noise. Next steps are to add audio planes to the detector and test
 callsign priors and voting across images.
 
+### The detector with audio, and box height (20 Dec 2026)
+
+With `train_det --audio`, `textnet.det_input` stacks 24 planes
+(`DET_IN_AUDIO`). R, G, B, and luma come first. `AudioPlanes.dense`
+adds 12 `hi` planes (4 sub-windows per pixel for each of 3 channels)
+and 6 `lo` planes. Two flags identify RGB and YCrCb modes.
+`training/textnet/det_planes.py` aligns the audio planes from
+`make_data --audio --keep` recordings with the saved pictures. Across
+16,150 training pictures, the planes took about 1 MB per picture
+compared with 9 MB for the full recording.
+
+Fine-tuning the shipped detector with audio improved exact matches on
+large synthetic text (21.4% → 25.6%) and increased confident callsign
+reads on weak signals (83 → 94). On real cards, confident callsigns
+went from 311 right / 28 wrong to 281 right / 35 wrong. Cell F1 for
+the same model was 0.720 with audio and 0.717 without it.
+
+Every retrained detector lost accuracy on cards. Recognition depended
+on box height even with labelled boxes. Adding 2 px above and below
+each labelled box changed confident callsigns from 530 / 41 to 412 / 23.
+The median ratio of box height to text height was 1.08 for the shipped
+detector and 1.22 for the retrained detectors. On the 1,623 lines both
+detectors found, the recognizer got 310 / 28 with the shipped detector's
+boxes and 222 / 29 with the retrained detector's boxes.
+
+During recognizer training, `jitter_crop` rounds half the boxes outward
+to the 4-pixel detector grid. It adds one cell above or below the text
+in 30% of those boxes. At detection time, `boxes_from_map(edge=...)`
+can interpolate between cell centres to locate the top and bottom
+where the map crosses `textnet.BOX_EDGE`. The default is `None`.
+
+With both changes and `BOX_EDGE` set to 0.65, the audio detector gave
+20.4% exact line matches on cards compared with 18.9% for the shipped
+detector. At 28 wrong callsigns, the correct counts were 316 and 311.
+Nearby settings shifted the count by ±30. Reading each box again
+2 px tighter and keeping the higher-confidence result worked no better
+than lowering the confidence threshold.
+
+### Callsign priors (20 Dec 2026)
+
+The app passes all logbook callsigns to `read_text` as `likely_calls`.
+It uses an open logbook or opens an existing file. Receiving an image
+never creates a logbook. The `recent_calls` argument includes the
+operator's callsign and stations heard during the session.
+
+The app tracks the 50 most recently heard callsigns. A station qualifies
+for `recent_calls` after two confident reads without help from a prior.
+A call read twice on one picture counts once. A trusted station ID
+qualifies immediately.
+
+At line confidence ≥ `PRIOR_CONFIDENT` (0.6), a whole word matching
+either list sets `TextRead.prior_match`. The app displays the match as
+confident. As with a station ID, if the rest of the line is doubtful
+and the call can be isolated, only the call appears.
+
+Only `recent_calls` permits a single substitution. The character must
+score below `SURE_CHAR` (0.7), and the line's CTC log likelihood may
+drop by at most `PRIOR_MARGIN` (1 nat). In the neighbour test, allowing
+logbook substitutions turned correct reads into errors and gave
+290 right / 184 wrong. Exact matching gave 311 / 94.
+
+The logbook tests counted confident callsigns on 316 recordings of one card.
+
+| Logbook | Right | Wrong |
+| --- | ---: | ---: |
+| No priors | 311 | 28 |
+| 2,000 random calls plus the 7 on the card | 614 | 28 |
+| 2,000 random calls excluding the 7 on the card | 311 | 28 |
+| All 1,365 one-character neighbours of the 7 calls | 311 | 94 |
+
+With the 7 calls among 2,000 random calls, all matches supported by a
+prior at line confidence 0.6 or higher were correct. Of these, 361
+scored at least 0.6 but below 0.9.
+
+For voting, each recording used only calls heard earlier in the shuffle.
+With two reads required, the two orders gave 627 / 42 and 617 / 56.
+With one read required, the same orders gave 633 / 61 and 624 / 69.
+Repeating one card with 7 calls overstates the likely gain on a busy
+band. The neighbour test gives a worst-case bound on errors for this
+card. `training/textnet/prior_study.py` runs the logbook and voting tests.
+
 ## Phases
 
 0. Bench harness: a corpus variant with a callsign overlay, OCR metrics,

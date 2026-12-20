@@ -264,7 +264,7 @@ def test_pictures_are_read_with_the_calls_they_may_well_show(
     store.insert(QSO(direction="RX", callsign="ve2jcw", mode="Martin M1"))
     window._on_rx_station_ids([_id("K3ABC")])  # trusted: heard
     window._on_rx_station_ids([_id("W9HINT", trusted=False)])  # a hint is not heard
-    window._on_picture_text(0, _text("CQ DE W7ONCE"))  # read once: may be a misread
+    window._on_picture_text(0, _text("CQ DE W7ONCE", "W7ONCE"))  # one picture: may be a misread
     window._on_picture_text(0, _text("CQ DE W1XYZ"))
     window._on_picture_text(1, _text("W1XYZ"))  # read twice: heard
     asked: list = []

@@ -2057,9 +2057,11 @@ class MainWindow(QMainWindow):
         if self._closing or not hasattr(text, "sender_call"):
             return
         sender = text.sender_call(self._config.callsign or "")
-        # Calls a likely call vouched for are not new evidence of it.
-        self._note_heard([tk.text for r in text.confident if r.prior_match is None
-                          for tk in callsign.tokens(r.text) if tk.kind == "call"])
+        # Calls a likely call vouched for are not new evidence of it; a
+        # call shown twice on one picture is one sighting.
+        self._note_heard(list(dict.fromkeys(
+            tk.text for r in text.confident if r.prior_match is None
+            for tk in callsign.tokens(r.text) if tk.kind == "call")))
         self._rx_panel.set_picture_text(key, text, sender)
         dlg = self._capture_form_for(key)
         if dlg is not None and sender:
