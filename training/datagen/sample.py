@@ -60,6 +60,12 @@ MODE_WEIGHTS = {
 PROFILES = {
     "rgb_weak": {"modes": {"martin_m1": 1, "martin_m2": 1, "scottie_s1": 1, "scottie_s2": 1},
                  "snr": (-8.0, 6.0)},
+    # ``--profile big_text``: big, bold lettering deep in the noise, as on an
+    # on-air Scottie S1 whose "CQ SSTV" the detector missed. Text height is
+    # a fraction of the picture's height.
+    "big_text": {"modes": {"martin_m1": 4, "martin_m2": 3, "scottie_s1": 4, "scottie_s2": 3,
+                           "robot_36": 2, "pd_90": 1, "pd_120": 1},
+                 "snr": (-10.0, 2.0), "text": {"n": (1, 3), "px": (1 / 8, 1 / 3.2), "big": True}},
 }
 _HF_ALIAS = {"robot_36": "Robot36", "martin_m1": "MartinM1", "martin_m2": "MartinM2",
              "scottie_s1": "ScottieS1", "scottie_s2": "ScottieS2"}
@@ -246,8 +252,14 @@ def make_sample(seed: int, *, with_text: bool = True, profile: str | None = None
     size = m.size
     img, content_has_text = base_image(size, rng)
     n_text = rng.choice([1, 2, 3, 4]) if prof else None
-    items = (render_text(img, rng, n=n_text, min_px=max(8, size[1] // 30), max_px=size[1] // 4)
-             if with_text else [])
+    tp = prof.get("text")
+    if not with_text:
+        items = []
+    elif tp:
+        items = render_text(img, rng, n=rng.randint(*tp["n"]), min_px=int(size[1] * tp["px"][0]),
+                            max_px=int(size[1] * tp["px"][1]), big=tp["big"])
+    else:
+        items = render_text(img, rng, n=n_text, min_px=max(8, size[1] // 30), max_px=size[1] // 4)
     clean = np.asarray(img.convert("RGB"))
 
     x, encoder, skew = _encode(img, mode, rng)

@@ -240,9 +240,27 @@ def _overlaps(a, b, margin: int = 2) -> bool:
     return not (a[2] + margin <= b[0] or b[2] + margin <= a[0] or a[3] + margin <= b[1] or b[3] + margin <= a[1])
 
 
+def short_phrase(rng: random.Random, call: str) -> str:
+    """The few words big on-air lettering says: a callsign, CQ, DE, 73."""
+    choices = [(call, 6), (f"CQ {call}", 3), ("CQ SSTV", 3), (f"DE {call}", 3), ("73", 2),
+               ("CQ DX", 1), ("CQ", 1), ("SSTV", 1), (f"73 DE {call}", 1), ("QSL", 1)]
+    s = rng.choices([t for t, _ in choices], weights=[w for _, w in choices])[0]
+    return zero(s, rng)
+
+
+#: Style weights for big lettering (``render_text(big=True)``): the bold,
+#: coloured styles big on-air text uses.
+BIG_STYLE_W = [6, 4, 2, 2, 0, 0, 5, 1]
+
+
 def render_text(img: Image.Image, rng: random.Random, n: int | None = None,
-                min_px: int = 9, max_px: int | None = None) -> list[TextItem]:
-    """Draw ``n`` text items (default 0–5) on ``img`` in place."""
+                min_px: int = 9, max_px: int | None = None,
+                big: bool = False) -> list[TextItem]:
+    """Draw ``n`` text items (default 0–5) on ``img`` in place.
+
+    ``big``: short strings (``short_phrase``) in ``BIG_STYLE_W`` styles,
+    the heavy fonts preferred.
+    """
     W, H = img.size
     max_px = max_px or H // 4
     if n is None:
@@ -252,10 +270,12 @@ def render_text(img: Image.Image, rng: random.Random, n: int | None = None,
     for _ in range(n * 6):
         if len(placed) >= n:
             break
-        style = rng.choices(STYLES, weights=_STYLE_W)[0]
+        style = rng.choices(STYLES, weights=BIG_STYLE_W if big else _STYLE_W)[0]
         fam = rng.choice(_STYLE_FONTS[style])
+        if big and fam != "meme" and rng.random() < 0.6:
+            fam = "heavy"
         fname = rng.choice(FONTS[fam])
-        text = phrase(rng, call=call)
+        text = short_phrase(rng, call) if big else phrase(rng, call=call)
         if style == "meme":
             text = text.upper()
         size_hi = max_px if style not in ("banner", "bar") else max(min_px + 1, H // 12)

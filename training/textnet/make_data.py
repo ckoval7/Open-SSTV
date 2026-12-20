@@ -163,7 +163,7 @@ def main() -> None:
     ap.add_argument("--count", type=int, default=1000)
     ap.add_argument("--jobs", type=int, default=22)
     ap.add_argument("--fast", action="store_true", help="VIS + tracker + one restore; deep search as fallback")
-    ap.add_argument("--profile", choices=["rgb_weak"],
+    ap.add_argument("--profile", choices=["rgb_weak", "big_text"],
                     help="a narrower draw (``datagen.sample.PROFILES``)")
     ap.add_argument("--audio", action="store_true", help="also write the audio planes around the text")
     ap.add_argument("--keep", action="store_true", help="also write the audio and whole-picture planes")
