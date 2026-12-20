@@ -62,6 +62,23 @@ class AudioPlanes:
         hi = self.hi[:, y0:y1, x0 * SUB:x1 * SUB].copy()
         return AudioPlanes(hi, self.lo[:, y0:y1, x0:x1].copy(), self.ycc)
 
+    def half(self) -> AudioPlanes:
+        """At half scale (2 × 2 means), as ``textnet.detect_boxes`` halves the picture."""
+        hh, hw = self.lo.shape[1] // 2, self.lo.shape[2] // 2
+        hi = self.hi[:, :hh * 2, :hw * 2 * SUB].reshape(3, hh, 2, hw * SUB, 2).mean(axis=(2, 4))
+        lo = self.lo[:, :hh * 2, :hw * 2].reshape(6, hh, 2, hw, 2).mean(axis=(2, 4))
+        return AudioPlanes(hi.astype(np.float32), lo.astype(np.float32), self.ycc)
+
+    def dense(self, rows: int, cols: int) -> NDArray[np.float32]:
+        """``(3 × SUB + 6, rows, cols)``: each ``hi`` sub-column as a plane of
+        its own, then ``lo``; cut or zero-padded to ``rows`` × ``cols``."""
+        r, c = min(rows, self.lo.shape[1]), min(cols, self.lo.shape[2])
+        out = np.zeros((3 * SUB + 6, rows, cols), np.float32)
+        hi = self.hi[:, :r, :c * SUB].reshape(3, r, c, SUB).transpose(0, 3, 1, 2)
+        out[:3 * SUB, :r, :c] = hi.reshape(3 * SUB, r, c)
+        out[3 * SUB:, :r, :c] = self.lo[:, :r, :c]
+        return out
+
     def to_bytes(self) -> dict[str, NDArray[np.uint8]]:
         """Quantised for storage (``from_bytes`` undoes it, to 1/127.5)."""
         def q(a: NDArray) -> NDArray:

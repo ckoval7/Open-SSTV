@@ -59,10 +59,11 @@ def install(device: str = "cuda") -> torch.device:
         return torch.log_softmax(logits, -1).float().cpu().numpy()
 
     @torch.inference_mode()
-    def detect_map(w: rt.Weights, rgb: np.ndarray) -> np.ndarray:
+    def detect_map(w: rt.Weights, rgb: np.ndarray, audio=None) -> np.ndarray:
         t = _t(w, dev)
         relu = F.relu
-        x = torch.from_numpy(tn._planes(rgb))[None].to(dev)
+        x = tn.fit_crop(tn.det_input(rgb, audio), w["d1.weight"].shape[1])
+        x = torch.from_numpy(np.ascontiguousarray(x))[None].to(dev)
         x = relu(_conv(t, "d1", x, stride=2, padding=1))
         x = relu(_conv(t, "d2", x, padding=1))
         x = relu(_conv(t, "d3", x, stride=2, padding=1))

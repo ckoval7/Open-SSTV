@@ -54,16 +54,16 @@ class Recognizer(nn.Module):
 
 
 class Detector(nn.Module):
-    def __init__(self, width: int = 48) -> None:
+    def __init__(self, width: int = 48, n_in: int = 4) -> None:
         super().__init__()
-        self.d1 = ConvBN(4, 24, stride=2)
+        self.d1 = ConvBN(n_in, 24, stride=2)
         self.d2 = ConvBN(24, 32)
         self.d3 = ConvBN(32, width, stride=2)
         self.r = nn.ModuleList(ConvBN(width, width, padding=d, dilation=d) for d in DET_DILATIONS)
         self.head = nn.Conv2d(width, 1, 1)
 
     def forward(self, x):
-        """``x (B, 4, H, W)`` to text logits ``(B, ceil(H/4), ceil(W/4))``."""
+        """``x (B, n_in, H, W)`` to text logits ``(B, ceil(H/4), ceil(W/4))``."""
         r = torch.relu
         x = r(self.d3(r(self.d2(r(self.d1(x))))))
         for blk in self.r:
@@ -112,8 +112,14 @@ def parity(model: nn.Module, path, seed: int = 0) -> float:
             want = model(torch.from_numpy(x)[None])[0].numpy()
         else:
             rgb = g.integers(0, 256, (61, 83, 3), dtype=np.uint8)
-            got = tn.detect_map(w, rgb)
-            want = torch.sigmoid(model(torch.from_numpy(tn._planes(rgb))[None]))[0].numpy()
+            audio = None
+            if model.d1.conv.in_channels > 4:
+                from open_sstv.ml.audio_planes import SUB, AudioPlanes
+                audio = AudioPlanes((g.random((3, 61, 83 * SUB)) - 0.5).astype(np.float32),
+                                    (g.random((6, 61, 83)) - 0.5).astype(np.float32), True)
+            got = tn.detect_map(w, rgb, audio)
+            x = tn.fit_crop(tn.det_input(rgb, audio), model.d1.conv.in_channels)
+            want = torch.sigmoid(model(torch.from_numpy(x)[None]))[0].numpy()
     return float(np.abs(got - want).max())
 
 
@@ -135,7 +141,11 @@ def load_npz(model: nn.Module, path) -> None:
         for name, mod in model.named_modules():
             key = name.replace(".", "")
             if isinstance(mod, ConvBN):
-                mod.conv.weight.copy_(torch.from_numpy(z[f"{key}.weight"]))
+                w = torch.from_numpy(z[f"{key}.weight"])
+                if w.shape[1] < mod.conv.weight.shape[1]:  # new input channels start at zero
+                    w = torch.cat([w, torch.zeros(w.shape[0], mod.conv.weight.shape[1] - w.shape[1],
+                                                  *w.shape[2:], dtype=w.dtype)], 1)
+                mod.conv.weight.copy_(w)
                 mod.conv.bias.copy_(torch.from_numpy(z[f"{key}.bias"]))
                 bn = mod.bn
                 bn.weight.fill_(1.0), bn.bias.zero_(), bn.running_mean.zero_()

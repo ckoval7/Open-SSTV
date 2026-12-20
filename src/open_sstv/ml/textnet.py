@@ -44,6 +44,7 @@ MAX_CROP_W = 1024
 REC_STRIDE = 4  # crop pixels per recognizer column
 REC_IN_AUDIO = 4 + 9 + 2  # picture, audio planes (``ml.audio_planes``), two flags
 DET_STRIDE = 4  # picture pixels per detector cell
+DET_IN_AUDIO = 4 + 3 * 4 + 6 + 2  # picture, ``AudioPlanes.dense``, two flags (see ``det_input``)
 DET_THRESHOLD = 0.5
 MERGE_GAP = 0.8  # of the line height: word spaces are 0.3-0.6
 GRAMMAR_WEIGHT = 1.0
@@ -230,10 +231,25 @@ def recognize_logits(w: rt.Weights, crop: NDArray) -> NDArray[np.float32]:
     return (logits - m - np.log(np.exp(logits - m).sum(-1, keepdims=True))).astype(np.float32)
 
 
-def detect_map(w: rt.Weights, rgb: NDArray) -> NDArray[np.float32]:
-    """Detector: ``(H, W, 3)`` picture to text probability per ``DET_STRIDE`` cell."""
+def det_input(rgb: NDArray, audio: AudioPlanes | None = None) -> NDArray[np.float32]:
+    """The detector's input: ``(C, H, W)``, C 4 (R, G, B, luma) without
+    ``audio`` and ``DET_IN_AUDIO`` with it: then the audio planes on the
+    picture's grid (``AudioPlanes.dense``) and two flags as in ``crop_line``."""
+    planes = _planes(rgb)
+    if audio is None:
+        return planes
+    h, w = planes.shape[1:]
+    flags = np.zeros((2, h, w), np.float32)
+    flags[int(audio.ycc)] = 1.0
+    return np.concatenate([planes, audio.dense(h, w), flags])
+
+
+def detect_map(w: rt.Weights, rgb: NDArray,
+               audio: AudioPlanes | None = None) -> NDArray[np.float32]:
+    """Detector: ``(H, W, 3)`` picture (and its audio planes) to text
+    probability per ``DET_STRIDE`` cell."""
     relu = rt.relu
-    x = _planes(rgb)
+    x = fit_crop(det_input(rgb, audio), w["d1.weight"].shape[1])
     x = relu(_conv(w, "d1", x, stride=2, padding=1))
     x = relu(_conv(w, "d2", x, padding=1))
     x = relu(_conv(w, "d3", x, stride=2, padding=1))
@@ -307,7 +323,8 @@ def _overlap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> floa
     return ix * iy / small if small > 0 else 0.0
 
 
-def detect_boxes(det: rt.Weights, rgb: NDArray) -> list[tuple[int, int, int, int]]:
+def detect_boxes(det: rt.Weights, rgb: NDArray,
+                 audio: AudioPlanes | None = None) -> list[tuple[int, int, int, int]]:
     """Text line boxes on ``rgb``, at full scale and, for big text, at half scale.
 
     Big lettering in heavy noise scores below the threshold at full scale:
@@ -315,14 +332,16 @@ def detect_boxes(det: rt.Weights, rgb: NDArray) -> list[tuple[int, int, int, int
     per-pixel. On a half-scale copy (2 × 2 means) the letters are the
     usual size and the noise is halved. Half-scale boxes at least
     ``BIG_TEXT_MIN_H`` rows tall that don't overlap a full-scale box are
-    added.
+    added. ``audio`` are the picture's audio planes, halved with it.
     """
     h, w = rgb.shape[:2]
-    boxes = [b for b, _ in boxes_from_map(detect_map(det, rgb), (h, w))]
+    boxes = [b for b, _ in boxes_from_map(detect_map(det, rgb, audio), (h, w))]
     if h >= 64 and w >= 64:
         hh, hw = h // 2, w // 2
         half = rgb[:hh * 2, :hw * 2].reshape(hh, 2, hw, 2, 3).mean(axis=(1, 3))
-        for b, _ in boxes_from_map(detect_map(det, np.round(half).astype(np.uint8)), (hh, hw)):
+        small = audio.half() if audio is not None else None
+        half_map = detect_map(det, np.round(half).astype(np.uint8), small)
+        for b, _ in boxes_from_map(half_map, (hh, hw)):
             big = (2 * b[0], 2 * b[1], min(w, 2 * b[2]), min(h, 2 * b[3]))
             if big[3] - big[1] < BIG_TEXT_MIN_H:
                 continue
@@ -542,8 +561,10 @@ def load_weights() -> tuple[rt.Weights, tuple[rt.Weights, ...]] | None:
 
 
 def wants_audio() -> bool:
-    """True when a shipped recognizer takes audio planes (``ml.audio_planes``)."""
-    return any(w["c1.weight"].shape[1] > 4 for w in _recognizers())
+    """True when the shipped detector or a recognizer takes audio planes (``ml.audio_planes``)."""
+    det = _load(DET_FILE)
+    return (det is not None and det["d1.weight"].shape[1] > 4) or any(
+        w["c1.weight"].shape[1] > 4 for w in _recognizers())
 
 
 def read_logits(rec: rt.Weights | tuple[rt.Weights, ...], crop: NDArray) -> NDArray[np.float32]:
@@ -687,7 +708,7 @@ def read_text(rgb: NDArray,
     det, rec = weights
     rgb = np.asarray(rgb)
     out = []
-    for box in detect_boxes(det, rgb):
+    for box in detect_boxes(det, rgb, audio):
         r = read_line(rgb, box, rec, known_calls=known_calls, audio=audio)
         if r is not None and r.text and r.confidence >= min_confidence and r.weakest >= min_weakest:
             out.append(r)

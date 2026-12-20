@@ -78,9 +78,22 @@ def target(info: dict, shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
     return mask, weight
 
 
+def planes(path: Path):
+    """The picture's audio planes (``det_planes``), or None."""
+    p = path.with_name(path.name[: -len(".png")] + ".det.npz")
+    if not p.exists():
+        return None
+    from open_sstv.ml.audio_planes import AudioPlanes
+    return AudioPlanes.from_bytes(np.load(p))
+
+
+def net_input(path: Path, img: np.ndarray, n_in: int, audio: bool) -> np.ndarray:
+    return tn.fit_crop(tn.det_input(img, planes(path) if audio else None), n_in)
+
+
 class Pictures(Dataset):
-    def __init__(self, its, train: bool) -> None:
-        self.its, self.train = its, train
+    def __init__(self, its, train: bool, n_in: int = 4, drop_audio: float = 0.0) -> None:
+        self.its, self.train, self.n_in, self.drop_audio = its, train, n_in, drop_audio
 
     def __len__(self) -> int:
         return len(self.its)
@@ -89,18 +102,23 @@ class Pictures(Dataset):
         path, info = self.its[i]
         img = np.asarray(Image.open(path).convert("RGB"))
         mask, weight = target(info, img.shape[:2])
+        audio = self.n_in > 4 and not (self.train and random.random() < self.drop_audio)
+        x_in = net_input(path, img, self.n_in, audio)
         if self.train:  # a random CROP × CROP window on the cell grid
             h, w = img.shape[:2]
             y = random.randrange(0, max(1, (h - CROP) // S + 1)) * S
             x = random.randrange(0, max(1, (w - CROP) // S + 1)) * S
+            x_in = x_in[:, y:y + CROP, x:x + CROP]
             img = img[y:y + CROP, x:x + CROP]
             mask = mask[y // S:(y + CROP) // S, x // S:(x + CROP) // S]
             weight = weight[y // S:(y + CROP) // S, x // S:(x + CROP) // S]
             pad = [(0, CROP - img.shape[0]), (0, CROP - img.shape[1])]
             img = np.pad(img, pad + [(0, 0)])
+            pic = tn._planes(img)  # the padding as the picture planes see black
+            x_in = np.concatenate([pic, np.pad(x_in[4:], [(0, 0)] + pad)]) if self.n_in > 4 else pic
             mask = np.pad(mask, [(0, CROP // S - mask.shape[0]), (0, CROP // S - mask.shape[1])])
             weight = np.pad(weight, [(0, CROP // S - weight.shape[0]), (0, CROP // S - weight.shape[1])])
-        return torch.from_numpy(tn._planes(img)), torch.from_numpy(mask), torch.from_numpy(weight), i
+        return torch.from_numpy(np.ascontiguousarray(x_in)), torch.from_numpy(mask), torch.from_numpy(weight), i
 
 
 def iou(a, b) -> float:
@@ -111,7 +129,8 @@ def iou(a, b) -> float:
     return inter / ua if ua > 0 else 0.0
 
 
-def evaluate(model, its, dev, n: int = 400, threshold: float = tn.DET_THRESHOLD) -> dict:
+def evaluate(model, its, dev, n: int = 400, threshold: float = tn.DET_THRESHOLD,
+             audio: bool = True) -> dict:
     """Box recall and precision at IoU 0.5 (GT boxes in decoded rows only), and cell F1."""
     model.eval()
     hit = tot = pred = good = 0
@@ -119,7 +138,8 @@ def evaluate(model, its, dev, n: int = 400, threshold: float = tn.DET_THRESHOLD)
     with torch.no_grad():
         for path, info in its[:n]:
             img = np.asarray(Image.open(path).convert("RGB"))
-            p = torch.sigmoid(model(torch.from_numpy(tn._planes(img))[None].to(dev)))[0].cpu().numpy()
+            x = net_input(path, img, model.d1.conv.in_channels, audio)
+            p = torch.sigmoid(model(torch.from_numpy(x)[None].to(dev)))[0].cpu().numpy()
             mask, weight = target(info, img.shape[:2])
             pb = p > threshold
             tp += float((pb * mask * weight).sum())
@@ -146,17 +166,20 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--init", help="fine-tune these exported weights (.npz) instead of starting fresh")
+    ap.add_argument("--audio", action="store_true", help="audio planes as extra input (``det_planes``)")
+    ap.add_argument("--drop-audio", type=float, default=0.2, help="share of pictures trained without it")
     a = ap.parse_args()
     torch.manual_seed(0)
     tr, va = items(a.train.split(",")), items(a.val.split(","))
     random.Random(0).shuffle(va)  # the per-epoch check reads the first 400: mix the val dirs
     print(f"train {len(tr)} pictures, val {len(va)}", flush=True)
     dev = "cuda"
-    model = Detector()
+    n_in = tn.DET_IN_AUDIO if a.audio else 4
+    model = Detector(n_in=n_in)
     if a.init:
         load_npz(model, a.init)
     model = model.to(dev)
-    tl = DataLoader(Pictures(tr, True), batch_size=a.batch, shuffle=True, num_workers=a.workers,
+    tl = DataLoader(Pictures(tr, True, n_in, a.drop_audio), batch_size=a.batch, shuffle=True, num_workers=a.workers,
                     persistent_workers=True, drop_last=True)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.epochs * len(tl), pct_start=0.1)
@@ -183,6 +206,8 @@ def main() -> None:
     model.load_state_dict(best[1])
     for th in (0.3, 0.4, 0.5, 0.6):
         print(f"threshold {th}: {evaluate(model, va, dev, n=len(va), threshold=th)}", flush=True)
+    if a.audio:
+        print(f"without audio: {evaluate(model, va, dev, n=len(va), audio=False)}", flush=True)
     export(model, a.out)
     print(f"parity {parity(model, a.out):.2e}")
 

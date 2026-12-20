@@ -86,6 +86,41 @@ def test_crops_carry_the_audio_and_fit_any_model() -> None:
 
 
 
+def test_the_detector_sees_every_sub_column_on_the_picture_grid() -> None:
+    hi = np.zeros((3, 6, 5 * SUB), np.float32)
+    hi[1, 2, 3 * SUB + 2] = 1.0  # green, row 2, column 3, third sub-window
+    lo = np.zeros((6, 6, 5), np.float32)
+    lo[4, 1, 0] = 0.5
+    ap = AudioPlanes(hi, lo, False)
+    d = ap.dense(8, 4)  # two rows of padding, one column cut
+    assert d.shape == (3 * SUB + 6, 8, 4)
+    assert d[1 * SUB + 2, 2, 3] == 1.0 and d.sum() == 1.5
+    assert d[3 * SUB + 4, 1, 0] == 0.5
+    x = tn.det_input(np.zeros((8, 4, 3), np.uint8), ap)
+    assert x.shape[0] == tn.DET_IN_AUDIO and x[-2].min() == 1 and x[-1].max() == 0
+    half = ap.half()
+    assert half.hi.shape == (3, 3, 2 * SUB) and half.lo.shape == (6, 3, 2)
+    # sub-columns 14 (pixel 3) -> half pixel 1, sub-window 3; a quarter of the 2 x 2 mean
+    assert half.hi[1, 1, SUB + 3] == 0.25
+
+
+def test_an_audio_detector_matches_torch_and_runs_without_audio(tmp_path) -> None:
+    torch = pytest.importorskip("torch")
+    from training.textnet.model import Detector, export, parity
+
+    torch.manual_seed(0)
+    m = Detector(width=16, n_in=tn.DET_IN_AUDIO).eval()
+    export(m, tmp_path / "d.npz")
+    assert parity(m, tmp_path / "d.npz") < 1e-4
+    from open_sstv.ml import runtime as rt
+    w = rt.load(tmp_path / "d.npz")
+    rgb = np.zeros((32, 48, 3), np.uint8)
+    assert tn.detect_map(w, rgb).shape == (8, 12)
+    assert tn.detect_boxes(w, np.zeros((64, 64, 3), np.uint8),
+                           AudioPlanes(np.zeros((3, 64, 64 * SUB), np.float32),
+                                       np.zeros((6, 64, 64), np.float32), True)) is not None
+
+
 def test_best_shift_finds_how_two_decodes_sit() -> None:
     from open_sstv.ml.audio_planes import best_shift
 

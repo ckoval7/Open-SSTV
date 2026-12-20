@@ -246,7 +246,7 @@ def test_big_text_is_found_at_half_scale(monkeypatch) -> None:
 
     calls: list = []
 
-    def fake_map(det, rgb):
+    def fake_map(det, rgb, audio=None):
         calls.append(rgb.shape)
         h, w = rgb.shape[0] // tn.DET_STRIDE, rgb.shape[1] // tn.DET_STRIDE
         p = np.zeros((h, w), np.float32)
