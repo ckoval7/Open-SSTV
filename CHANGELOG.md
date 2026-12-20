@@ -82,6 +82,8 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   seconds to appear. About one confident line in nine is misread, so
   check the callsign before saving. Turn it off with
   **Read text on received images** (Settings → Audio → Receive).
+  After retraining on large letters in heavy noise, the reader identified
+  about 10% more callsigns on test recordings at a similar misread rate.
   `open-sstv-decode --read-text` prints the lines it reads.
 - **Unsure characters are marked.** When enough of a line is clear,
   the preview and `open-sstv-decode --read-text` show a `?` for each

@@ -996,6 +996,48 @@ change; unconfident false boxes go from 414 to 464, and none of them is
 shown (0 extra lines in `PictureText.shown` over 310 pictures). The card
 and meme sets have no big text this noisy, so they don't measure this.
 
+The `big_text` profile in `training/datagen/sample.py` selects one to three
+short strings such as a callsign, "CQ SSTV", "DE" followed by a callsign,
+or "73". Font sizes range from 1/8 to about 1/3 of the picture height
+(upper limit 1/3.2). The profile favors heavy fonts and bold, outlined,
+extruded, or rainbow lettering. SNR ranges from −10 to +2 dB in Martin
+M1/M2, Scottie S1/S2, Robot 36, and PD 90/120. Of 20,000 recordings from
+`training/textnet/make_data.py --profile big_text`, 17,587 decoded.
+The held-out set `tn_val_bigtext` covers seeds 61019000–61019999
+(1,000 recordings, 1,691 text lines).
+
+Training the detector from scratch with the added data raised end-to-end
+exact matches on `tn_val_bigtext` from 20.6% to 24.8%. On real cards,
+confident callsign counts (right/wrong) changed from 284/24 to 227/48,
+and false boxes nearly doubled. Fine-tuning the original detector gave
+197/27. Neither version shipped. `train_det --init` loads exported weights
+with identity BatchNorm. `train_det` now shuffles validation pictures to
+include all validation directories in the per-epoch check.
+
+Fine-tuning the original recognizers with the full training split raised
+confidence on cards. At similar misread counts, this pair gave 295/34
+against 327/37 for the original pair at a lower threshold. The pair
+shipped in `2b96f04` used a quarter of the added training data (4,750
+recordings) for 12 epochs of fine-tuning from the original weights with
+audio input and a learning rate of 5e-4.
+
+| Test set | Confident callsigns (right/wrong), original → new | End-to-end exact, original → new |
+| --- | --- | --- |
+| `tn_val_bigtext` | 72/3 → 91/4 | 20.6% → 21.6% |
+| `tn_val` (regular synthetic) | 216/5 → 234/7 | 27.2% → 27.1% |
+| Real cards (310 pictures) | 284/24 → 311/28 | |
+| Live receive (restored copies, 293 pictures) | 283/25 → 308/27 | |
+| Memes | 11/0 → 11/0 | |
+
+At 28 misreads on cards, the original pair gave about 297 correct callsigns.
+With `SURE_CHAR` unchanged at 0.7, the share of displayed reads with every
+unmarked character correct went from 74.7% to 74.8%. On the Scottie S1
+picture, confidence rose from 0.90 to 0.97 for "CQ SSTV" and from 0.56
+to 0.62 for the bottom line, "RU3T", still below the 0.9 confidence
+threshold. Detection remains the bottleneck for large lettering in heavy
+noise. Next steps are to add audio planes to the detector and test
+callsign priors and voting across images.
+
 ## Phases
 
 0. Bench harness: a corpus variant with a callsign overlay, OCR metrics,
