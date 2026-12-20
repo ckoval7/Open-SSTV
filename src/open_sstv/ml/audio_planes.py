@@ -141,4 +141,85 @@ def _pad_rows(a: NDArray, rows: int) -> NDArray:
     return np.concatenate([a, np.repeat(fill, rows - a.shape[0], axis=0)])
 
 
-__all__ = ["SUB", "AudioPlanes", "audio_planes"]
+MATCH = 0.5  # least luma correlation for two decodes to count as the same picture
+
+
+def best_shift(a: NDArray, b: NDArray, *, max_dy: int = 16,
+               max_dx: int = 4) -> tuple[int, int] | None:
+    """The ``(dy, dx)`` that best lays picture ``a`` on picture ``b`` (both luma).
+
+    ``b[y + dy, x + dx]`` matches ``a[y, x]``. ``None`` when the widths
+    differ or no shift correlates by ``MATCH``: then they are not two
+    decodes of one picture.
+    """
+    if a.shape[1] != b.shape[1]:
+        return None
+    a, b = a.astype(np.float64), b.astype(np.float64)
+    rows, width = b.shape
+    best, best_r = None, MATCH
+    for dy in range(-max_dy, max_dy + 1):
+        r0, r1 = max(0, dy), min(rows, a.shape[0] + dy)
+        if r1 - r0 < min(rows, a.shape[0]) // 3:
+            continue
+        for dx in range(-max_dx, max_dx + 1):
+            c0, c1 = max(0, dx), min(width, width + dx)
+            u = a[r0 - dy:r1 - dy, c0 - dx:c1 - dx].ravel()
+            v = b[r0:r1, c0:c1].ravel()
+            if u.std() < 1e-6 or v.std() < 1e-6:
+                continue
+            r = float(np.corrcoef(u, v)[0, 1])
+            if r > best_r:
+                best, best_r = (dy, dx), r
+    return best
+
+
+@dataclass(frozen=True, slots=True)
+class RestoredCopy:
+    """A picture decoded again from its recording, as **Decode Audio** does.
+
+    ``rgb`` is the restored picture and ``audio`` its planes; the original
+    picture shows ``rgb[y, x]`` at ``(y + dy, x + dx)``.
+    """
+
+    rgb: NDArray[np.uint8]
+    audio: AudioPlanes
+    dy: int
+    dx: int
+
+
+def restored_copy(audio: NDArray, fs: int, mode: object, image: object) -> RestoredCopy | None:
+    """Restore the picture in ``audio`` and lay it on ``image`` (live receive's picture).
+
+    VIS, the refined line grid and ``restore_image`` with the LineNet steer:
+    the picture **Decode Audio** reads, which TextNet reads better than the
+    live one. ``None`` when the recording has no VIS or the restored
+    picture doesn't match ``image``.
+    """
+    from open_sstv.core.decoder import _line_grid  # noqa: PLC0415
+    from open_sstv.core.dsp_utils import sstv_bandpass  # noqa: PLC0415
+    from open_sstv.core.modes import MODE_TABLE  # noqa: PLC0415
+    from open_sstv.core.restore import restore_image  # noqa: PLC0415
+    from open_sstv.core.vis import detect_vis_afc  # noqa: PLC0415
+
+    spec = MODE_TABLE.get(mode)  # type: ignore[call-overload]
+    x = np.asarray(audio, dtype=np.float64).ravel()
+    if spec is None or x.size < fs:
+        return None
+    f = sstv_bandpass(x, fs)
+    vis = detect_vis_afc(f, fs) or detect_vis_afc(f, fs, weak_signal=True)
+    if vis is None:
+        return None
+    starts = _line_grid(spec, f, fs, vis.end, vis.offset_hz, refine=True)
+    reads: list = []
+    rgb = restore_image(x, fs, spec, list(starts), vis.offset_hz, vis.snr_db,
+                        steer=True, reads=reads)
+    if rgb is None or not reads:
+        return None
+    live = np.asarray(image.convert("L"), dtype=np.float64)  # type: ignore[attr-defined]
+    luma = rgb.astype(np.float64) @ np.array([0.299, 0.587, 0.114])
+    shift = best_shift(luma, live)
+    if shift is None:
+        return None
+    return RestoredCopy(rgb, audio_planes(x, fs, spec, reads[0]), *shift)
+
+__all__ = ["SUB", "AudioPlanes", "RestoredCopy", "audio_planes", "best_shift", "restored_copy"]

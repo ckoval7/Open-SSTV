@@ -921,8 +921,8 @@ The recognizer takes 15 channels: RGBL, the 9 planes and two flags
 `model.widen_input` starts the new channels at zero weight; training
 drops the audio on 20 % of lines (`--drop-audio`) and synthetic lines
 have none. Planes cost about 0.27 s per picture. **Decode Audio** and
-`open-sstv-decode --deep --read-text` pass them; live receive does not
-yet, so it reads without audio.
+`open-sstv-decode --deep --read-text` pass them; live receive reads a
+restored copy (below).
 
 Data: the same 20,000 `rgb_weak` transmissions regenerated with
 `make_data --audio --keep` (19,000 train, 12,781 with planes; seeds
@@ -952,6 +952,35 @@ Memes (picture only): confident callsigns 10 → 11, none wrong. Runs 7
 ship as `textnet_rec.npz` / `textnet_rec2.npz`: with audio they make a
 fifth fewer confident wrong callsigns (24 against 29) for about the same
 number of right ones, and without it they match the old models.
+
+
+### Live receive reads a restored copy
+
+Planes made for the live picture did not help. The live decoder neither
+refits the line grid nor aligns the colours, and its picture is not
+restored; the recognizer learned restored pictures with matching audio.
+On 293 card recordings fed through the live `Decoder` (end to end,
+ensemble):
+
+| live receive | exact | confident callsigns right / wrong |
+|---|---|---|
+| runs 3 + 4, live picture | 0.148 | 211 / 17 |
+| runs 7, live picture | 0.156 | 218 / 19 |
+| runs 7, planes on the live picture | 0.152–0.153 | 213–214 / 20–25 |
+| **runs 7, restored copy with audio** | **0.197** | **283 / 25** |
+
+So the main window puts the recording on the live picture
+(`text_reading.RECORDING_INFO_KEY`). The text worker restores the picture
+from it as the fast training path does (`audio_planes.restored_copy`:
+VIS, refined grid, `restore_image` with the steer), lays it on the live
+picture by the luma shift with the best correlation (`best_shift`, ±16
+rows, ±4 columns, at least 0.5), reads the copy with its planes and moves
+the boxes onto the live picture. The copy is kept for the re-read when a
+station ID arrives, and dropped from the previous image when a new one
+comes in. 259 of 293 pictures got a copy; the rest have no VIS in the
+recording or don't match, and are read as before. It costs about 4 s per
+picture on the text thread. The live picture shown and saved is
+unchanged.
 
 ## Phases
 

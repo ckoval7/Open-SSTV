@@ -83,3 +83,60 @@ def test_crops_carry_the_audio_and_fit_any_model() -> None:
     assert np.array_equal(tn.fit_crop(crop, 4), plain)
     padded = tn.fit_crop(plain, tn.REC_IN_AUDIO)
     assert padded.shape[0] == tn.REC_IN_AUDIO and not padded[4:].any()
+
+
+
+def test_best_shift_finds_how_two_decodes_sit() -> None:
+    from open_sstv.ml.audio_planes import best_shift
+
+    g = np.random.default_rng(2)
+    a = np.kron(g.uniform(0, 255, (40, 40)), np.ones((4, 4)))  # blocks, like a picture
+    b = np.zeros_like(a)
+    b[3:, :-2] = a[:-3, 2:]  # a decoder that started 3 rows later, 2 columns left
+    assert best_shift(a, b) == (3, -2)
+    assert best_shift(a, g.uniform(0, 255, a.shape)) is None
+    assert best_shift(a, a[:, :100]) is None
+
+
+def test_live_pictures_are_read_from_a_restored_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from open_sstv.core.decoder import decode_wav
+    from open_sstv.ml import text_reading as trd
+    from open_sstv.ml.textnet import TextRead
+
+    spec, pcm, _ = _signal(Mode.MARTIN_M1)
+    lead = np.zeros(FS // 2)
+    x = np.concatenate([lead, pcm, lead])
+    picture = decode_wav(x, FS).image
+    seen: list = []
+
+    def fake_read(rgb, w, known_calls=(), audio=None):
+        seen.append((rgb, audio))
+        return [TextRead("K3ABC", (0, 0, 40, 16), 0.95, -1.0, 1.0, 0.9)]
+    monkeypatch.setattr(trd, "read_text", fake_read)
+    monkeypatch.setattr("open_sstv.ml.textnet.load_weights", lambda: object())
+    picture.info[trd.RECORDING_INFO_KEY] = (x, FS, Mode.MARTIN_M1)
+    got = trd.read_picture_text(picture)
+    copy = picture.info[trd.RESTORED_INFO_KEY]
+    assert trd.RECORDING_INFO_KEY not in picture.info
+    assert seen[0][0] is copy.rgb and seen[0][1] is copy.audio
+    assert isinstance(copy.audio, AudioPlanes) and copy.audio.hi.shape[1] == copy.rgb.shape[0]
+    assert abs(copy.dy) <= 2 and abs(copy.dx) <= 2
+    x0, y0 = got.reads[0].box[:2]
+    assert (x0, y0) == (max(copy.dx, 0), max(copy.dy, 0))  # moved onto the live picture
+    trd.read_picture_text(picture)  # a second read reuses the copy
+    assert seen[1][0] is copy.rgb
+
+
+def test_a_recording_without_the_picture_falls_back_to_the_picture(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from open_sstv.ml import text_reading as trd
+
+    seen: list = []
+    monkeypatch.setattr(trd, "read_text", lambda rgb, w, known_calls=(), audio=None:
+                        seen.append((rgb.shape, audio)) or [])
+    monkeypatch.setattr("open_sstv.ml.textnet.load_weights", lambda: object())
+    picture = Image.new("RGB", (320, 256))
+    picture.info[trd.RECORDING_INFO_KEY] = (np.zeros(FS * 2), FS, Mode.MARTIN_M1)  # no VIS
+    trd.read_picture_text(picture)
+    assert picture.info[trd.RESTORED_INFO_KEY] is None
+    assert seen == [((256, 320, 3), None)]

@@ -1967,6 +1967,33 @@ class MainWindow(QMainWindow):
             return None
         return ctx[0]
 
+    def _keep_audio_for_text(self, image: object, recording: tuple | None, mode: object) -> None:
+        """Give ``image`` its live recording for the text reader, and take the
+        audio off the previous image.
+
+        The reader restores the picture from the recording and reads that
+        (``text_reading.RECORDING_INFO_KEY``). Only the newest image is read
+        again (when its station ID arrives), so only it keeps the restored
+        copy and its audio planes: about 6 MB a picture.
+        """
+        if not self._config.rx_read_text:
+            return
+        from open_sstv.ml.text_reading import (  # noqa: PLC0415
+            AUDIO_INFO_KEY,
+            RECORDING_INFO_KEY,
+            RESTORED_INFO_KEY,
+        )
+
+        if self._last_rx_image is not None:
+            info = getattr(self._last_rx_image[1], "info", None)
+            if isinstance(info, dict) and info is not getattr(image, "info", None):
+                for k in (AUDIO_INFO_KEY, RECORDING_INFO_KEY, RESTORED_INFO_KEY):
+                    info.pop(k, None)
+        info = getattr(image, "info", None)
+        if recording is not None and isinstance(info, dict) and AUDIO_INFO_KEY not in info:
+            # Offline decodes come with their planes; live ones with the recording.
+            info[RECORDING_INFO_KEY] = (recording[0], recording[1], mode)
+
     def _request_picture_text(self, key: int, image: object, station_ids: object) -> None:
         """Queue a text read of received image ``key`` (``rx_read_text``)."""
         if not self._config.rx_read_text or self._closing:
@@ -3443,6 +3470,7 @@ class MainWindow(QMainWindow):
         # Phase 5: read the image's text (the RX panel has just added it to
         # the gallery: it is connected to ``image_complete`` first).
         image_key = self._rx_panel.latest_image_key()
+        self._keep_audio_for_text(pil_image, pending_audio, mode)
         self._last_rx_image = (image_key, pil_image)
         self._request_picture_text(image_key, pil_image, [])
 

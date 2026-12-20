@@ -73,10 +73,14 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   you use **Decode Audio** or `open-sstv-decode --deep --read-text`, the
   reader also uses the recorded audio (how the tone behaved within each
   pixel and how steady the signal was), which cuts confident callsign
-  misreads by about a fifth on the test recordings. Live receive still
-  reads from the picture alone, as before. About
-  one confident line in nine is misread, so check the callsign before
-  saving. Turn it off with
+  misreads by about a fifth on the test recordings. When a live image is
+  complete, Open-SSTV decodes its recording again in the background with
+  the **Decode Audio** clean-up, reads text from the new copy and its
+  audio, and outlines it on the live preview without changing the
+  picture you see or save. This reads about a third more callsigns with
+  confidence on the test recordings, but the text may take a few extra
+  seconds to appear. About one confident line in nine is misread, so
+  check the callsign before saving. Turn it off with
   **Read text on received images** (Settings → Audio → Receive).
   `open-sstv-decode --read-text` prints the lines it reads.
 - **Unsure characters are marked.** When enough of a line is clear,

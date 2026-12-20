@@ -286,7 +286,8 @@ def test_decode_audio_sends_each_images_station_ids(qapp, monkeypatch: pytest.Mo
     monkeypatch.setattr("open_sstv.ui.offline_workers.load_audio_file",
                         lambda p: (np.ones(8000), 8000))
     monkeypatch.setattr("open_sstv.ui.offline_workers.deep_search",
-                        lambda x, fs, steer=False: calls.append(steer) or [img, img])
+                        lambda x, fs, steer=False, audio_planes=False:
+                        calls.append(steer) or [img, img])
     worker = OfflineDecodeWorker("x.wav", steer=True)
     order: list = []
     worker.image_complete.connect(lambda *a: order.append("image"))
@@ -330,3 +331,25 @@ def test_an_unsure_call_in_the_read_line_is_a_link(qtbot) -> None:
     panel._set_preview_key(key)
     assert 'href="call:KA?R?"' in panel._read_label.text()
     assert panel.call_at(130, 110) == "KA?R?"
+
+
+def test_live_images_carry_their_recording_to_the_reader(window: MainWindow,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    from open_sstv.ml.text_reading import (
+        AUDIO_INFO_KEY,
+        RECORDING_INFO_KEY,
+        RESTORED_INFO_KEY,
+    )
+
+    monkeypatch.setattr(window, "_request_picture_text", lambda *a: None)
+    first, second = _image(), _image()
+    rec = np.zeros(4800)
+    window._on_rx_audio_ready(rec, Mode.MARTIN_M1, 44, 48_000)
+    _receive(window, first)
+    assert first.info[RECORDING_INFO_KEY] == (rec, 48_000, Mode.MARTIN_M1)
+    first.info[RESTORED_INFO_KEY] = "copy"  # as the reader leaves it
+    first.info.pop(RECORDING_INFO_KEY)
+    _receive(window, second)  # no recording this time (offline decode, say)
+    assert RESTORED_INFO_KEY not in first.info  # only the newest image keeps its copy
+    assert AUDIO_INFO_KEY not in first.info
+    assert RECORDING_INFO_KEY not in second.info

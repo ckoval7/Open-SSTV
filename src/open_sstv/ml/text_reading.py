@@ -13,8 +13,9 @@ any other case gives ``None`` rather than a guess.
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -22,8 +23,15 @@ from open_sstv.core import callsign
 from open_sstv.core.station_id import StationId, callsigns
 from open_sstv.ml.textnet import TextRead, read_text
 
+_log = logging.getLogger(__name__)
+
 #: Where a decoded PIL image carries its ``AudioPlanes`` (``Image.info``).
 AUDIO_INFO_KEY = "open_sstv.audio_planes"
+#: Live receive puts ``(recording, sample_rate, mode)`` here instead; the
+#: first read restores the picture from it (``audio_planes.restored_copy``),
+#: keeps that under ``RESTORED_INFO_KEY`` and drops the recording.
+RECORDING_INFO_KEY = "open_sstv.recording"
+RESTORED_INFO_KEY = "open_sstv.restored_copy"
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +93,10 @@ def read_picture_text(image: object,
     trusted or not, are hints (TextNet only takes one the pixels support).
     A picture decoded from audio here can carry the audio behind its
     pixels (``ml.audio_planes``) in its PIL ``info`` under
-    ``AUDIO_INFO_KEY``; a recognizer trained on them reads them too.
+    ``AUDIO_INFO_KEY``; a recognizer trained on them reads them too. A
+    live picture carries its recording under ``RECORDING_INFO_KEY``
+    instead: the text is read on a picture restored from it, with its
+    audio, and the boxes are moved onto the live picture.
     Returns ``None`` when the TextNet weights are not installed.
     """
     from open_sstv.ml.textnet import load_weights  # noqa: PLC0415
@@ -96,8 +107,41 @@ def read_picture_text(image: object,
     rgb = np.asarray(image.convert("RGB") if hasattr(image, "convert") else image)  # type: ignore[union-attr]
     hints: Sequence[str] = callsigns(list(station_ids), trusted_only=False)
     info = getattr(image, "info", None)
-    audio = info.get(AUDIO_INFO_KEY) if isinstance(info, dict) else None
-    return PictureText(tuple(read_text(rgb, weights, known_calls=hints, audio=audio)))
+    if not isinstance(info, dict):
+        return PictureText(tuple(read_text(rgb, weights, known_calls=hints)))
+    if RECORDING_INFO_KEY in info:
+        info[RESTORED_INFO_KEY] = _restore(image, info.pop(RECORDING_INFO_KEY))
+    copy = info.get(RESTORED_INFO_KEY)
+    if copy is None:
+        audio = info.get(AUDIO_INFO_KEY)
+        return PictureText(tuple(read_text(rgb, weights, known_calls=hints,
+                                           audio=audio)))
+    reads = read_text(copy.rgb, weights, known_calls=hints, audio=copy.audio)
+    h, w = rgb.shape[:2]
+    return PictureText(tuple(_moved(r, copy.dy, copy.dx, w, h) for r in reads))
 
 
-__all__ = ["AUDIO_INFO_KEY", "PictureText", "read_picture_text"]
+def _restore(image: object, recording: object) -> object:
+    """``audio_planes.restored_copy`` of a live picture, or ``None``."""
+    from open_sstv.ml.audio_planes import restored_copy  # noqa: PLC0415
+
+    if not (isinstance(recording, tuple) and len(recording) == 3):
+        return None
+    audio, fs, mode = recording
+    try:
+        return restored_copy(audio, int(fs), mode, image)
+    except Exception:  # noqa: BLE001 — the live picture is still read without it
+        _log.debug("restoring a live picture for text reading failed", exc_info=True)
+        return None
+
+
+def _moved(read: TextRead, dy: int, dx: int, width: int, height: int) -> TextRead:
+    """``read`` with its box moved ``dy`` rows and ``dx`` columns, kept on the picture."""
+    x0, y0, x1, y1 = read.box
+    box = (min(max(x0 + dx, 0), width), min(max(y0 + dy, 0), height),
+           min(max(x1 + dx, 0), width), min(max(y1 + dy, 0), height))
+    return replace(read, box=box)
+
+
+__all__ = ["AUDIO_INFO_KEY", "RECORDING_INFO_KEY", "RESTORED_INFO_KEY", "PictureText",
+           "read_picture_text"]
