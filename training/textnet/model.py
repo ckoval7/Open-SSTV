@@ -125,3 +125,21 @@ def widen_input(state: dict, n_in: int) -> dict:
         return state
     pad = torch.zeros(w.shape[0], n_in - w.shape[1], *w.shape[2:], dtype=w.dtype, device=w.device)
     return {**state, "c1.conv.weight": torch.cat([w, pad], 1)}
+
+
+def load_npz(model: nn.Module, path) -> None:
+    """Load ``export`` weights back into ``model``: each ConvBN keeps the folded
+    conv and an identity BatchNorm, so fine-tuning starts from the shipped model."""
+    z = np.load(path)
+    with torch.no_grad():
+        for name, mod in model.named_modules():
+            key = name.replace(".", "")
+            if isinstance(mod, ConvBN):
+                mod.conv.weight.copy_(torch.from_numpy(z[f"{key}.weight"]))
+                mod.conv.bias.copy_(torch.from_numpy(z[f"{key}.bias"]))
+                bn = mod.bn
+                bn.weight.fill_(1.0), bn.bias.zero_(), bn.running_mean.zero_()
+                bn.running_var.fill_(1.0 - bn.eps)
+            elif isinstance(mod, (nn.Conv1d, nn.Conv2d, nn.Linear)) and not name.endswith(".conv"):
+                mod.weight.copy_(torch.from_numpy(z[f"{key}.weight"]))
+                mod.bias.copy_(torch.from_numpy(z[f"{key}.bias"]))

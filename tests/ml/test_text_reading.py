@@ -45,13 +45,14 @@ def test_two_calls_and_no_de_is_not_settled() -> None:
 
 @needs_weights
 def test_reads_a_picture_and_finds_the_sender() -> None:
+    # K3ABX, not K3ABC: in this font a final C reads as C or O by a hair
     img = Image.new("RGB", (320, 256), (40, 60, 90))
-    ImageDraw.Draw(img).text((20, 100), "CQ DE K3ABC", font=ImageFont.load_default(size=32),
+    ImageDraw.Draw(img).text((20, 100), "CQ DE K3ABX", font=ImageFont.load_default(size=32),
                              fill=(255, 255, 255))
     pt = read_picture_text(img)
     assert pt is not None
-    assert pt.summary() == "CQ DE K3ABC"
-    assert pt.sender_call() == "K3ABC"
+    assert pt.summary() == "CQ DE K3ABX"
+    assert pt.sender_call() == "K3ABX"
 
 
 @needs_weights

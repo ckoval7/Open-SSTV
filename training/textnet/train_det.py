@@ -21,7 +21,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from open_sstv.ml import textnet as tn
 from training.textnet import data
-from training.textnet.model import Detector, export, parity
+from training.textnet.model import Detector, export, load_npz, parity
 
 S = tn.DET_STRIDE
 CROP = 256
@@ -145,12 +145,17 @@ def main() -> None:
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--init", help="fine-tune these exported weights (.npz) instead of starting fresh")
     a = ap.parse_args()
     torch.manual_seed(0)
     tr, va = items(a.train.split(",")), items(a.val.split(","))
+    random.Random(0).shuffle(va)  # the per-epoch check reads the first 400: mix the val dirs
     print(f"train {len(tr)} pictures, val {len(va)}", flush=True)
     dev = "cuda"
-    model = Detector().to(dev)
+    model = Detector()
+    if a.init:
+        load_npz(model, a.init)
+    model = model.to(dev)
     tl = DataLoader(Pictures(tr, True), batch_size=a.batch, shuffle=True, num_workers=a.workers,
                     persistent_workers=True, drop_last=True)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)

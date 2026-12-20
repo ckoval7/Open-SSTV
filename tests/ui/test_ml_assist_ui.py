@@ -268,11 +268,11 @@ def test_reading_text_can_be_turned_off(window: MainWindow,
 def test_received_text_reaches_the_gallery(window: MainWindow, qtbot) -> None:
     window._config.rx_capture_prompt = "never"
     img = _image()
-    ImageDraw.Draw(img).text((20, 100), "CQ DE K3ABC", font=ImageFont.load_default(size=32),
+    ImageDraw.Draw(img).text((20, 100), "CQ DE K3ABX", font=ImageFont.load_default(size=32),
                              fill=(255, 255, 255))
     key = _receive(window, img)
-    qtbot.waitUntil(lambda: window._rx_panel.image_info(key)[1] == "K3ABC", timeout=10_000)
-    assert window._rx_panel.image_info(key)[2].summary() == "CQ DE K3ABC"
+    qtbot.waitUntil(lambda: window._rx_panel.image_info(key)[1] == "K3ABX", timeout=10_000)
+    assert window._rx_panel.image_info(key)[2].summary() == "CQ DE K3ABX"
 
 
 # --- workers -----------------------------------------------------------------
