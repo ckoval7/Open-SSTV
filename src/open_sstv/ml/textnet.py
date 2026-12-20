@@ -295,6 +295,42 @@ def boxes_from_map(prob: NDArray, shape: tuple[int, int], threshold: float = DET
     return merge_boxes(out)
 
 
+BIG_TEXT_MIN_H = 24  # picture rows; half-scale boxes shorter than this are dropped
+BIG_TEXT_OVERLAP = 0.3  # most of a half-scale box that may cover a full-scale one
+
+
+def _overlap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    """Intersection over the smaller box's area."""
+    ix = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    small = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return ix * iy / small if small > 0 else 0.0
+
+
+def detect_boxes(det: rt.Weights, rgb: NDArray) -> list[tuple[int, int, int, int]]:
+    """Text line boxes on ``rgb``, at full scale and, for big text, at half scale.
+
+    Big lettering in heavy noise scores below the threshold at full scale:
+    each letter is wider than the detector's view and the noise is
+    per-pixel. On a half-scale copy (2 × 2 means) the letters are the
+    usual size and the noise is halved. Half-scale boxes at least
+    ``BIG_TEXT_MIN_H`` rows tall that don't overlap a full-scale box are
+    added.
+    """
+    h, w = rgb.shape[:2]
+    boxes = [b for b, _ in boxes_from_map(detect_map(det, rgb), (h, w))]
+    if h >= 64 and w >= 64:
+        hh, hw = h // 2, w // 2
+        half = rgb[:hh * 2, :hw * 2].reshape(hh, 2, hw, 2, 3).mean(axis=(1, 3))
+        for b, _ in boxes_from_map(detect_map(det, np.round(half).astype(np.uint8)), (hh, hw)):
+            big = (2 * b[0], 2 * b[1], min(w, 2 * b[2]), min(h, 2 * b[3]))
+            if big[3] - big[1] < BIG_TEXT_MIN_H:
+                continue
+            if all(_overlap(big, f) <= BIG_TEXT_OVERLAP for f in boxes):
+                boxes.append(big)
+    return boxes
+
+
 # --------------------------------------------------------------------------
 # CTC decoding
 # --------------------------------------------------------------------------
@@ -651,7 +687,7 @@ def read_text(rgb: NDArray,
     det, rec = weights
     rgb = np.asarray(rgb)
     out = []
-    for box, _ in boxes_from_map(detect_map(det, rgb), rgb.shape[:2]):
+    for box in detect_boxes(det, rgb):
         r = read_line(rgb, box, rec, known_calls=known_calls, audio=audio)
         if r is not None and r.text and r.confidence >= min_confidence and r.weakest >= min_weakest:
             out.append(r)

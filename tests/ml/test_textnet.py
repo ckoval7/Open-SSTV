@@ -235,3 +235,30 @@ def test_an_id_keeps_a_confident_line_whole(monkeypatch):
     r = tn.read_line(np.zeros((64, 320, 3), np.uint8), (40, 20, 280, 44), rec=("stub",),
                      known_calls=["KB3RCO"])
     assert r is not None and r.text == "CQ DE KB3RCO" and r.id_match == "KB3RCO"
+
+
+def test_big_text_is_found_at_half_scale(monkeypatch) -> None:
+    """A big line the full-scale map misses comes from the half-scale pass;
+    one that overlaps a full-scale box, or is short, does not."""
+    import numpy as np
+
+    from open_sstv.ml import textnet as tn
+
+    calls: list = []
+
+    def fake_map(det, rgb):
+        calls.append(rgb.shape)
+        h, w = rgb.shape[0] // tn.DET_STRIDE, rgb.shape[1] // tn.DET_STRIDE
+        p = np.zeros((h, w), np.float32)
+        if rgb.shape[0] == 256:      # full scale: only the small line at the bottom
+            p[55:58, 40:70] = 0.9
+        else:                        # half scale: big line at the top, and the bottom again
+            p[1:9, 0:35] = 0.9
+            p[27:29, 20:35] = 0.9
+        return p
+    monkeypatch.setattr(tn, "detect_map", fake_map)
+    boxes = tn.detect_boxes(None, np.zeros((256, 320, 3), np.uint8))
+    assert calls == [(256, 320, 3), (128, 160, 3)]
+    assert (160, 220, 280, 232) in boxes
+    assert (0, 8, 280, 72) in boxes
+    assert len(boxes) == 2

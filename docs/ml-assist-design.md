@@ -982,6 +982,20 @@ recording or don't match, and are read as before. It costs about 4 s per
 picture on the text thread. The live picture shown and saved is
 unchanged.
 
+### Big text in heavy noise
+
+On a −5 dB-looking Scottie S1 from the air, with "CQ SSTV" about 60 rows
+tall, the detector's map stayed under 0.4 over the lettering, though the
+recognizer read the hand-drawn box as CQ SSTV at 0.94. Each letter is
+wider than the detector sees at once, and the noise is per pixel.
+`textnet.detect_boxes` also runs the detector on a half-scale copy
+(2 × 2 means) and adds boxes at least 24 rows tall that cover a
+full-scale box by no more than 0.3 of the smaller one. On that picture it
+finds the line (CQ SSTV, 0.93). On the card corpus confident reads don't
+change; unconfident false boxes go from 414 to 464, and none of them is
+shown (0 extra lines in `PictureText.shown` over 310 pictures). The card
+and meme sets have no big text this noisy, so they don't measure this.
+
 ## Phases
 
 0. Bench harness: a corpus variant with a callsign overlay, OCR metrics,
