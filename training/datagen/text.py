@@ -149,6 +149,9 @@ class TextItem:
     style: str
     font: str
     size: int
+    #: A stacked item (letters one under another): each letter's glyph box,
+    #: top to bottom. ``text`` keeps its word spaces; the letters do not.
+    letters: tuple[tuple[int, int, int, int], ...] = ()
 
 
 def _rainbow(w: int, h: int, rng: random.Random) -> Image.Image:
@@ -251,6 +254,71 @@ def short_phrase(rng: random.Random, call: str) -> str:
 #: Style weights for big lettering (``render_text(big=True)``): the bold,
 #: coloured styles big on-air text uses.
 BIG_STYLE_W = [6, 4, 2, 2, 0, 0, 5, 1]
+
+
+def stacked_phrase(rng: random.Random, call: str) -> str:
+    """What SSTV pictures stack down an edge: mostly the callsign."""
+    choices = [(call, 8), ("CQ SSTV", 3), ("CQ", 1), ("SSTV", 1), (f"CQ {call}", 1),
+               (f"DE {call}", 1), ("73", 1), ("CQ DX", 1), ("QSL", 1)]
+    s = rng.choices([t for t, _ in choices], weights=[w for _, w in choices])[0]
+    return zero(s, rng)
+
+
+#: Styles for stacked letters (no bars: a bar behind each letter is rare).
+_STACK_STYLES = ["rainbow_shadow", "extrude", "plain", "meme", "outline", "emboss"]
+_STACK_W = [4, 3, 5, 3, 4, 1]
+
+
+def render_stacked(img: Image.Image, rng: random.Random, avoid: list[TextItem] = (),
+                   n: int = 1, call: str | None = None) -> list[TextItem]:
+    """Draw ``n`` stacked items (upright letters one under another, as
+    "KG5JJ" down a picture's edge) on ``img`` in place, clear of ``avoid``."""
+    W, H = img.size
+    call = call or callsign(rng)
+    placed: list[TextItem] = []
+    for _ in range(n * 8):
+        if len(placed) >= n:
+            break
+        text = stacked_phrase(rng, call)
+        letters = text.replace(" ", "")
+        style = rng.choices(_STACK_STYLES, weights=_STACK_W)[0]
+        fam = rng.choice(_STYLE_FONTS[style])
+        if fam != "meme" and rng.random() < 0.6:
+            fam = "heavy"
+        fname = rng.choice(FONTS[fam])
+        pitch_k = rng.uniform(1.05, 1.5)  # letter pitch over letter height
+        hi = min(H / 4, 0.97 * H / (len(letters) * pitch_k))
+        lo = max(8, H / 16)
+        if hi < lo:
+            continue
+        size = int(np.exp(rng.uniform(np.log(lo), np.log(hi))))
+        fnt = font(fname, size)
+        boxes = [fnt.getbbox(c) for c in letters]
+        cap = max(b[3] - b[1] for b in boxes)
+        widths = [b[2] - b[0] for b in boxes]
+        col_w, pitch = max(widths), max(cap + 1, int(cap * pitch_k))
+        col_h = pitch * (len(letters) - 1) + cap
+        if col_h > H - 4 or col_w > W // 3:
+            continue
+        x = rng.choices([rng.randint(2, 14), W - col_w - rng.randint(2, 14),
+                         rng.randint(2, max(3, W - col_w - 2))], weights=[4, 4, 2])[0]
+        y = rng.choice([rng.randint(2, 16), (H - col_h) // 2 + rng.randint(-8, 8),
+                        rng.randint(2, max(3, H - col_h - 2))])
+        x, y = max(0, min(x, W - col_w)), max(0, min(y, H - col_h))
+        guess = (x, y, x + col_w, y + col_h)
+        if any(_overlaps(guess, p.box, margin=size // 3) for p in (*avoid, *placed)):
+            continue
+        centred = rng.random() < 0.8
+        out = []
+        for i, (c, b) in enumerate(zip(letters, boxes, strict=True)):
+            lx = x + ((col_w - (b[2] - b[0])) // 2 if centred else 0)
+            # Letters sit on a shared top line; short ones (like "-") centre in it.
+            ly = y + i * pitch + (cap - (b[3] - b[1])) // 2
+            out.append(_draw_one(img, c, (lx, ly), fnt, style, rng))
+        box = (min(b[0] for b in out), min(b[1] for b in out),
+               max(b[2] for b in out), max(b[3] for b in out))
+        placed.append(TextItem(text, box, style, fname, size, tuple(out)))
+    return placed
 
 
 def render_text(img: Image.Image, rng: random.Random, n: int | None = None,

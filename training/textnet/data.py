@@ -76,6 +76,112 @@ def patches(dirs: list[str | Path]) -> dict:
     return out
 
 
+def stack_strips(dirs: list[str | Path], copies: int = 3, seed: int = 0) -> dict:
+    """Build horizontal strips from stacked letters in sample directories ``dirs``.
+
+    Return a ``patches`` dictionary with spaces removed from labels. The first
+    of ``copies`` strips uses the original boxes. For later copies, ``seed``
+    sets the random shifts of the box edges. Each directory has a
+    ``stack_cache.npz`` cache keyed by sample count and ``copies``.
+    """
+    from open_sstv.ml import stacked as st
+
+    out: dict = {"texts": [], "patches": [], "boxes": [], "snr": [], "seeds": [], "audio": []}
+    for d in (Path(x).expanduser() for x in dirs):
+        cache = d / "stack_cache.npz"
+        n_json = len(list(d.glob("*.json")))
+        if cache.exists():
+            z = np.load(cache, allow_pickle=True)
+            if int(z["n_json"]) == n_json and int(z["copies"]) == copies:
+                part = z["part"].item()
+                for k in out:
+                    out[k] += list(part[k])
+                continue
+        rng = np.random.default_rng(seed)
+        part = {k: [] for k in out}
+        for stem, info in _samples(d):
+            items = [t for t in info["text"] if t.get("letters")]
+            if not items:
+                continue
+            img = np.asarray(Image.open(d / f"{stem}.png").convert("RGB"))
+            top, bottom = info["rows"]
+            for t in items:
+                if t["box"][1] < top or t["box"][3] > bottom:
+                    continue
+                label = t["text"].replace(" ", "")
+                if not tn.label_ok(label):
+                    continue
+                for c in range(copies):
+                    col = []
+                    for x0, y0, x1, y1 in t["letters"]:
+                        h = y1 - y0
+                        if c:
+                            x0, x1 = x0 + rng.normal(0, 0.08) * h, x1 + rng.normal(0, 0.08) * h
+                            y0, y1 = y0 + rng.normal(0, 0.06) * h, y1 + rng.normal(0, 0.06) * h
+                        b = (max(0, int(round(x0))), max(0, int(round(y0))),
+                             int(round(max(x1, x0 + 2))), int(round(max(y1, y0 + 2))))
+                        col.append((b, 1.0))
+                    s, inner = st.strip(img, col)
+                    part["patches"].append(s)
+                    part["boxes"].append(inner)
+                    part["texts"].append(label)
+                    part["snr"].append(info["snr_db"])
+                    part["seeds"].append(int(stem))
+                    part["audio"].append(None)
+        np.savez(cache, part=np.array(part, dtype=object), n_json=n_json, copies=copies)
+        for k in out:
+            out[k] += list(part[k])
+    return out
+
+
+def column_crops(dirs: list[str | Path]) -> dict:
+    """Extract whole columns from sample directories ``dirs``.
+
+    Return a ``patches`` dictionary with each crop rotated anticlockwise to put
+    the top letter on the left. Labels omit spaces. Each directory has a
+    ``column_cache.npz`` cache keyed by sample count.
+    """
+    out: dict = {"texts": [], "patches": [], "boxes": [], "snr": [], "seeds": [], "audio": []}
+    for d in (Path(x).expanduser() for x in dirs):
+        cache = d / "column_cache.npz"
+        n_json = len(list(d.glob("*.json")))
+        if cache.exists():
+            z = np.load(cache, allow_pickle=True)
+            if int(z["n_json"]) == n_json:
+                part = z["part"].item()
+                for k in out:
+                    out[k] += list(part[k])
+                continue
+        part = {k: [] for k in out}
+        for stem, info in _samples(d):
+            items = [t for t in info["text"] if t.get("letters")]
+            if not items:
+                continue
+            img = np.asarray(Image.open(d / f"{stem}.png").convert("RGB"))
+            top, bottom = info["rows"]
+            for t in items:
+                x0, y0, x1, y1 = t["box"]
+                label = t["text"].replace(" ", "")
+                if y0 < top or y1 > bottom or not tn.label_ok(label):
+                    continue
+                m = int(np.ceil(MARGIN * (x1 - x0)))
+                px0, py0 = max(0, x0 - m), max(0, y0 - m)
+                px1, py1 = min(img.shape[1], x1 + m), min(img.shape[0], y1 + m)
+                patch = np.rot90(img[py0:py1, px0:px1]).copy()
+                # Rotation maps patch coordinates (x, y) to (y, width - 1 - x).
+                pw = px1 - px0
+                part["patches"].append(patch)
+                part["boxes"].append((y0 - py0, pw - (x1 - px0), y1 - py0, pw - (x0 - px0)))
+                part["texts"].append(label)
+                part["snr"].append(info["snr_db"])
+                part["seeds"].append(int(stem))
+                part["audio"].append(None)
+        np.savez(cache, part=np.array(part, dtype=object), n_json=n_json)
+        for k in out:
+            out[k] += list(part[k])
+    return out
+
+
 def jitter_crop(patch: np.ndarray, box, rng: np.random.Generator | None, audio=None) -> np.ndarray:
     """``tn.crop_line`` of ``box`` in ``patch`` (and its ``audio``), with the box moved and resized at random."""
     x0, y0, x1, y1 = box

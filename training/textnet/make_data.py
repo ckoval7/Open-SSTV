@@ -138,6 +138,9 @@ def _gen(args: tuple[int, str, bool, str | None, bool, bool]) -> tuple[int, floa
             "content_has_text": d["content_has_text"],
             "decoder": how}
     ok = False
+    if dec is not None and dec.shape[1] != d["clean"].shape[1]:
+        info["wrong_width"] = int(dec.shape[1])   # decoded as another mode: nothing to align
+        dec = None
     if dec is not None:
         dy, ncc = align(dec, d["clean"])
         img, top, bottom = place(dec, d["clean"].shape, dy)
@@ -163,7 +166,7 @@ def main() -> None:
     ap.add_argument("--count", type=int, default=1000)
     ap.add_argument("--jobs", type=int, default=22)
     ap.add_argument("--fast", action="store_true", help="VIS + tracker + one restore; deep search as fallback")
-    ap.add_argument("--profile", choices=["rgb_weak", "big_text"],
+    ap.add_argument("--profile", choices=["rgb_weak", "big_text", "stacked"],
                     help="a narrower draw (``datagen.sample.PROFILES``)")
     ap.add_argument("--audio", action="store_true", help="also write the audio planes around the text")
     ap.add_argument("--keep", action="store_true", help="also write the audio and whole-picture planes")

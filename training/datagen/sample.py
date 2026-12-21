@@ -44,7 +44,7 @@ from open_sstv.core.dsp_utils import sstv_bandpass
 from open_sstv.core.modes import MODE_TABLE, Mode
 from open_sstv.core.vis import detect_vis_afc
 from training.datagen.content import base_image
-from training.datagen.text import render_text
+from training.datagen.text import render_stacked, render_text
 
 FS = 48_000          # rate of the delivered audio and labels
 GEN_FS = 16_000      # rate the transmitter and channel run at (see make_sample)
@@ -66,6 +66,10 @@ PROFILES = {
     "big_text": {"modes": {"martin_m1": 4, "martin_m2": 3, "scottie_s1": 4, "scottie_s2": 3,
                            "robot_36": 2, "pd_90": 1, "pd_120": 1},
                  "snr": (-10.0, 2.0), "text": {"n": (1, 3), "px": (1 / 8, 1 / 3.2), "big": True}},
+    # ``--profile stacked``: one or two words stacked letter by letter down
+    # the picture (as "KG5JJ" down an on-air card's edge), with ordinary
+    # lines beside them. Every mode and channel, as the default draw.
+    "stacked": {"stacked": (1, 2)},
 }
 _HF_ALIAS = {"robot_36": "Robot36", "martin_m1": "MartinM1", "martin_m2": "MartinM2",
              "scottie_s1": "ScottieS1", "scottie_s2": "ScottieS2"}
@@ -260,6 +264,10 @@ def make_sample(seed: int, *, with_text: bool = True, profile: str | None = None
                             max_px=int(size[1] * tp["px"][1]), big=tp["big"])
     else:
         items = render_text(img, rng, n=n_text, min_px=max(8, size[1] // 30), max_px=size[1] // 4)
+    if with_text and prof.get("stacked"):
+        if rng.random() < 0.4:
+            items = items[:1]
+        items += render_stacked(img, rng, avoid=items, n=rng.randint(*prof["stacked"]))
     clean = np.asarray(img.convert("RGB"))
 
     x, encoder, skew = _encode(img, mode, rng)

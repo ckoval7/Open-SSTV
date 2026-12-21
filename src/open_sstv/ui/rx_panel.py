@@ -440,6 +440,8 @@ class RxPanel(QWidget):
         for r in getattr(self._preview_text, "shown", ()):
             bx0, by0, bx1, by1 = r.box
             if bx0 <= x < bx1 and by0 <= y < by1:
+                if by1 - by0 > bx1 - bx0:  # Use click height for columns.
+                    return _call_in(r.marked, (y - by0) / max(1, by1 - by0))
                 return _call_in(r.marked, (x - bx0) / max(1, bx1 - bx0))
         return None
 

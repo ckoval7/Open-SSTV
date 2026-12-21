@@ -400,6 +400,17 @@ def test_an_unsure_call_in_the_read_line_is_a_link(qtbot) -> None:
     assert panel.call_at(130, 110) == "KA?R?"
 
 
+def test_a_call_in_stacked_letters_is_picked_by_height(qtbot) -> None:
+    panel = RxPanel()
+    qtbot.addWidget(panel)
+    column = textnet.TextRead("W1XYZ K3ABX", (290, 10, 314, 250), 1.0, 0.0, 1.0, 1.0)
+    key = panel._gallery.add_image(_image(), Mode.MARTIN_M2)
+    panel.set_picture_text(key, PictureText((column,)), None)
+    panel._set_preview_key(key)
+    assert panel.call_at(310, 30) == "W1XYZ"
+    assert panel.call_at(292, 220) == "K3ABX"
+
+
 def test_live_images_carry_their_recording_to_the_reader(window: MainWindow,
                                                          monkeypatch: pytest.MonkeyPatch) -> None:
     from open_sstv.ml.text_reading import (

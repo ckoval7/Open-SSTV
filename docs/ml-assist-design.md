@@ -1160,6 +1160,109 @@ mostly 0/8/9 confusions such as KD9YTE for KD0YTE. The full read
 replaces them. `training/textnet/live_study.py` runs the cut-picture
 comparison.
 
+### Stacked letters (20 Dec 2026)
+
+A card can have `CQSSTV` along the left edge and a callsign along the
+right. Each letter is upright, and reading order runs from top to bottom.
+Sideways text is unsupported.
+
+The finder (`textnet_stack.npz`, 0.4 MB) runs on a copy of the picture
+scaled to 256 rows. It estimates a centre score and distances to all four
+letter edges. Centres with scores of at least 0.4 qualify. A column
+requires at least two vertically aligned letters of similar height. The
+gap from one letter's bottom edge to the next letter's top edge can be
+up to 1.2 times the upper letter's height.
+
+For the primary reading, the letter crops form a horizontal strip in
+reading order. The strip reader (`textnet_stackrec.npz`, 3 MB) is a copy
+of the line reader fine-tuned on these strips. Columns have no visible
+word breaks. Decoding excludes spaces, then the callsign grammar supplies
+one space if the score improves. For example, `CQSSTV` becomes `CQ SSTV`
+and `DEK3ABX` becomes `DE K3ABX`. A callsign such as `K3ABX` stays intact.
+
+Station IDs, logbook entries, and recently heard calls provide the same
+hints as for horizontal lines. Without confirmation from a station ID or
+a likely call, a confident result requires agreement with a second reader
+(`textnet_stackdown.npz`, 3 MB). Its input is the entire column rotated
+a quarter turn anticlockwise, with the first letter on the left. A single
+letter in place of a doubled one counts as agreement if the second reader
+merges the pair, as in `KG5JJ` and `KG5J`. For other disagreements of equal
+length after removing spaces, the display marks differing characters
+with `?`.
+
+A horizontal reading can come from part of a column. The merge drops a
+line if a single column covers at least half the area of the line box.
+On the preview, a click selects the nearest callsign by vertical position
+in a column or horizontal position in a line.
+
+During reception, the finder runs at full picture height with black rows
+below the received area. To avoid displaying a callsign prefix as a full
+call, the live preview waits for a gap of 1.5 letter pitches below the
+column, enough to detect another letter. Columns that reach the bottom
+edge appear when reception ends.
+
+#### Validation
+
+Training used 12,000 generated pictures passed through the HF channel
+simulator, with another 1,000 for validation. Each picture had one or
+two stacked items drawn from callsigns, `CQ SSTV`, `DE <call>`, `73`,
+`QSL`, and `CQ DX`.
+
+The reader comparison used the same 430 validation columns with exact
+letter and column boxes. The strip preserves the upright shapes in the
+line reader's training data. Reading a rotated column requires learning
+sideways letter shapes from scratch.
+
+| Reader and input | Correct | Confident and correct | Confident and wrong |
+| --- | ---: | ---: | ---: |
+| Line reader on strips | 163 | 35 | 0 |
+| Fine-tuned reader on strips | 230 | 122 | 10 |
+| Whole-column reader on rotated crops | 169 | 79 | 8 |
+
+The two trained readers made different errors. With detection included,
+the agreement check reduced confident errors on 400 validation pictures
+containing 569 stacked items. Most errors without the check involved a
+single incorrect letter or a missing first or last letter.
+
+| Configuration | Confident and correct | Confident and wrong | Confident where no column existed |
+| --- | ---: | ---: | ---: |
+| Strip reader alone | 108 | 19 | 2 |
+| With agreement check | 95 | 7 | 1 |
+
+Centre thresholds of 0.2 and 0.3 increased detection counts but reduced
+correct readings compared with 0.4. Extending either end of a column
+with lower-scoring letters halved the number of correct readings.
+Raising the minimum length from two letters to three had no effect.
+
+On an on-air card, both the left column (`CQSSTV`) and the right column
+(`KG5JJ`) produced confident readings. On 310 test-card recordings and
+54 meme pictures without stacked letters, the set of confident readings
+was unchanged and no additional text appeared in the app.
+
+The finder added about 0.02 s per read on a desktop CPU. Each detected
+column also requires a short additional read.
+
+| Picture size | Without finder | With finder |
+| --- | ---: | ---: |
+| 320 × 256 | 0.06 s | 0.08 s |
+| 800 × 616 | 0.26 s | 0.28 s |
+
+#### Retraining
+
+Generate separate training and validation sets with
+`python -m training.textnet.make_data DIR --profile stacked`. Use
+`--count` for the set size and distinct `--start` values for
+non-overlapping seed ranges. Replace `TRAIN` and `VAL` with the two
+directories and `LINE.pt` with the line reader checkpoint.
+
+```sh
+python -m training.textnet.train_stack --train TRAIN --val VAL --out textnet_stack.npz
+python -m training.textnet.train_rec --stacked --audio --init LINE.pt \
+    --train TRAIN --val VAL --out textnet_stackrec.npz --lr 5e-4 --epochs 15
+python -m training.textnet.train_rec --vertical --audio --init LINE.pt \
+    --train TRAIN --val VAL --out textnet_stackdown.npz --lr 5e-4 --epochs 30
+```
+
 ## Phases
 
 0. Bench harness: a corpus variant with a callsign overlay, OCR metrics,

@@ -155,9 +155,22 @@ def read_partial_text(image: object, rows: int,
     margin = max(LIVE_MARGIN, round(LIVE_MARGIN * rgb.shape[0] / 256))
     if rows <= margin:
         return PictureText(())
-    reads = read_text(np.ascontiguousarray(rgb[:rows]), weights,
+    reads = read_text(np.ascontiguousarray(rgb[:rows]), weights, stacked=False,
                       likely_calls=likely_calls, recent_calls=recent_calls)
-    return PictureText(tuple(r for r in reads if r.box[3] <= rows - margin))
+    reads = [r for r in reads if r.box[3] <= rows - margin]
+    from open_sstv.ml.stacked import read_stacked  # noqa: PLC0415
+    from open_sstv.ml.textnet import with_stacked  # noqa: PLC0415
+
+    # Preserve the full image scale by filling unreceived rows with black.
+    # To avoid showing a partial callsign, wait for 1.5 letter pitches below
+    # the column before the live margin, or for the end of the picture.
+    h = rgb.shape[0]
+    seen = rgb.copy()
+    seen[rows:] = 0
+    cols = [c for c in read_stacked(seen, likely_calls=likely_calls, recent_calls=recent_calls)
+            if min(h, c.box[3] + 1.5 * (c.box[3] - c.box[1]) / max(1, len(c.text.replace(" ", ""))))
+            <= (rows if rows >= h else rows - margin)]
+    return PictureText(tuple(sorted(with_stacked(reads, cols), key=lambda r: (r.box[1], r.box[0]))))
 
 
 def _restore(image: object, recording: object) -> object:

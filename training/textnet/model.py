@@ -54,21 +54,23 @@ class Recognizer(nn.Module):
 
 
 class Detector(nn.Module):
-    def __init__(self, width: int = 48, n_in: int = 4) -> None:
+    def __init__(self, width: int = 48, n_in: int = 4, n_out: int = 1) -> None:
         super().__init__()
         self.d1 = ConvBN(n_in, 24, stride=2)
         self.d2 = ConvBN(24, 32)
         self.d3 = ConvBN(32, width, stride=2)
         self.r = nn.ModuleList(ConvBN(width, width, padding=d, dilation=d) for d in DET_DILATIONS)
-        self.head = nn.Conv2d(width, 1, 1)
+        self.head = nn.Conv2d(width, n_out, 1)
 
     def forward(self, x):
-        """``x (B, n_in, H, W)`` to text logits ``(B, ceil(H/4), ceil(W/4))``."""
+        """``x (B, n_in, H, W)`` to text logits ``(B, ceil(H/4), ceil(W/4))``
+        (``(B, n_out, ...)`` for more than one output, as the stacked-letter model)."""
         r = torch.relu
         x = r(self.d3(r(self.d2(r(self.d1(x))))))
         for blk in self.r:
             x = x + r(blk(x))
-        return self.head(x)[:, 0]
+        y = self.head(x)
+        return y[:, 0] if y.shape[1] == 1 else y
 
 
 def _fold(cb: ConvBN) -> tuple[np.ndarray, np.ndarray]:

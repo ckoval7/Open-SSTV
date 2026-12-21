@@ -98,6 +98,10 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   wrong calls show up too (83 distinct correct and 11 distinct wrong
   over all live reads, mostly 0, 8 and 9 mixed up); the full read
   replaces them when the picture finishes.
+- **Stacked letters on received images.** You can now click a callsign
+  printed in a column of upright letters along the edge of a picture.
+  During reception, the column appears once the last letter is clear
+  of the incoming rows or the picture is complete.
 - **Unsure characters are marked.** When enough of a line is clear,
   the preview and `open-sstv-decode --read-text` show a `?` for each
   doubtful character. The preview outlines the line in amber. Click a

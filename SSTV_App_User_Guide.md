@@ -364,6 +364,11 @@ names on each received image. It shows the text above each outline on
 the preview and lists it below the preview after any station ID.
 The outlines and labels don't appear on saved images.
 
+You can also click callsigns printed down the edge of a picture. For
+example, you might see `CQ SSTV` for the stacked letters `CQSSTV` on the
+left and `KG5JJ` on the right. Click near the callsign you want in the
+column. The letters must be upright. Sideways text isn't supported.
+
 - A green outline means the line has no question marks. Open-SSTV shows
   confident lines as read.
 - An amber outline means the reader marked doubtful characters with
@@ -395,9 +400,11 @@ so far and outlines the text on the live preview. The list below the
 preview is headed **Text so far**, and you can click a callsign in it
 to copy it to **ToCall** before the picture ends. A line near the
 newest row stays hidden until more of the picture arrives, because it
-may be only partly painted. Live reading has no audio and no station
-ID yet, so it can misread a callsign the finished picture gets right,
-most often a 0, 8, or 9. When the picture finishes, the live text stays
+may be only partly painted. A column appears after a gap large enough
+for another letter, or at the end of the picture. Live readings lack
+audio and station ID information, so
+a callsign may need correction, especially if it includes 0, 8, or 9.
+When the picture finishes, the live text stays
 outlined for a few seconds until the full read replaces it. Only the
 full read fills the **Log QSO** callsign.
 

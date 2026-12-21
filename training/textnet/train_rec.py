@@ -1,6 +1,11 @@
-"""Train the TextNet recognizer (CRNN + CTC) and export ``textnet_rec.npz``.
+"""Train the TextNet recognizer (CRNN + CTC) and export its weights.
 
-    python -m training.textnet.train_rec --train DIR[,DIR] --val DIR --out W.npz [--epochs 30] [--synth N]
+    python -m training.textnet.train_rec --train DIR[,DIR] --val DIR --out W.npz [--epochs 30]
+
+For pictures generated with ``make_data --profile stacked``, use ``--stacked``
+to train on strips of upright letters (``textnet_stackrec.npz``). Use
+``--vertical`` for whole columns rotated with the top letter on the left
+(``textnet_stackdown.npz``).
 """
 from __future__ import annotations
 
@@ -142,11 +147,22 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--audio", action="store_true", help="audio planes as extra input (``ml.audio_planes``)")
     ap.add_argument("--drop-audio", type=float, default=0.2, help="share of audio lines trained without it")
+    ap.add_argument("--stacked", action="store_true",
+                    help="train on stacked-letter strips (``data.stack_strips``)")
+    ap.add_argument("--vertical", action="store_true",
+                    help="train on whole stacked columns turned sideways (``data.column_crops``)")
     a = ap.parse_args()
     torch.manual_seed(a.seed)
     np.random.seed(a.seed)
-    tr = data.patches(a.train.split(","))
-    va = data.patches(a.val.split(","))
+    if a.vertical:
+        tr = data.column_crops(a.train.split(","))
+        va = data.column_crops(a.val.split(","))
+    elif a.stacked:
+        tr = data.stack_strips(a.train.split(","))
+        va = data.stack_strips(a.val.split(","), copies=1)
+    else:
+        tr = data.patches(a.train.split(","))
+        va = data.patches(a.val.split(","))
     print(f"train {len(tr['texts'])} lines, val {len(va['texts'])}", flush=True)
     dev = "cuda"
     n_in = tn.REC_IN_AUDIO if a.audio else 4

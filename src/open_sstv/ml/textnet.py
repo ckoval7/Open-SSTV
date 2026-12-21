@@ -793,7 +793,8 @@ def read_text(rgb: NDArray,
               weights: tuple[rt.Weights, rt.Weights | tuple[rt.Weights, ...]] | None = None,
               *, min_confidence: float = 0.0, min_weakest: float = 0.0,
               known_calls: Sequence[str] = (), likely_calls: Sequence[str] = (),
-              recent_calls: Sequence[str] = (), audio: AudioPlanes | None = None) -> list[TextRead]:
+              recent_calls: Sequence[str] = (), audio: AudioPlanes | None = None,
+              stacked: bool = True) -> list[TextRead]:
     """Find and read every text line on ``rgb`` (``(H, W, 3)`` uint8), top to bottom.
 
     ``audio`` are the picture's audio planes, passed to ``read_line``.
@@ -805,6 +806,9 @@ def read_text(rgb: NDArray,
     ``recent_calls`` (the user's own, stations heard lately) callsigns the
     picture may well show. All are passed to ``read_line``. Return an empty
     list when the weights are not shipped.
+
+    If ``stacked`` is true and the models are installed, include columns of
+    upright letters. Omit lines with at least half their area in one column.
     """
     weights = weights or load_weights()
     if weights is None:
@@ -815,9 +819,38 @@ def read_text(rgb: NDArray,
     for box in detect_boxes(det, rgb, audio):
         r = read_line(rgb, box, rec, known_calls=known_calls, likely_calls=likely_calls,
                       recent_calls=recent_calls, audio=audio)
-        if r is not None and r.text and r.confidence >= min_confidence and r.weakest >= min_weakest:
+        if r is not None and r.text:
             out.append(r)
+    if stacked:
+        from open_sstv.ml.stacked import read_stacked
+
+        cols = read_stacked(rgb, known_calls=known_calls, likely_calls=likely_calls,
+                            recent_calls=recent_calls)
+        out = with_stacked(out, cols)
+    out = [r for r in out if r.confidence >= min_confidence and r.weakest >= min_weakest]
     return sorted(out, key=lambda r: (r.box[1], r.box[0]))
+
+
+#: Minimum fraction of a line box covered by one column to discard the line.
+STACK_COVER = 0.5
+
+
+def with_stacked(lines: list[TextRead], columns: list[TextRead]) -> list[TextRead]:
+    """Combine horizontal ``lines`` and stacked ``columns`` from one image.
+
+    Return the lines followed by the columns. Exclude any line with at least
+    ``STACK_COVER`` of its area inside a single column.
+    """
+    kept = [r for r in lines if not any(_inside(r.box, c.box) >= STACK_COVER for c in columns)]
+    return kept + columns
+
+
+def _inside(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    """Return the fraction of box ``a`` covered by ``b``, or zero for zero area."""
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    area = (a[2] - a[0]) * (a[3] - a[1])
+    return 0.0 if w <= 0 or h <= 0 or area <= 0 else w * h / area
 
 
 def legibility(reads: list[TextRead]) -> float:
@@ -842,5 +875,5 @@ __all__ = [
     "wants_audio",
     "ctc_log_likelihood", "detect_map",
     "encode_label", "greedy", "label_ok", "legibility", "load_weights", "merge_boxes", "read_line",
-    "read_logits", "read_text", "recognize_logits", "rerank", "weakest",
+    "read_logits", "read_text", "recognize_logits", "rerank", "weakest", "with_stacked",
 ]
