@@ -113,35 +113,28 @@ distributions are averaged before the offset is chosen.
   model per 256-line image in NumPy, against several seconds for the
   restore itself.
 
-### TextNet: detect and read (105k + 2 × 760k params, 6.5 MB)
+### TextNet: detect, fit line edges, and read
 
-- **Detector:** a small FCN over RGBL (two stride-2 convolutions, then
-  dilated residual blocks) gives a text heatmap at a quarter of the picture's
-  resolution. Boxes are its connected components, joined into lines when
-  two boxes share a row and the gap between them is under 0.8 of the line
-  height.
-- **Recognizer:** a CRNN with CTC. Each box is padded, scaled to 32 rows
-  and read by six convolutions, then dilated 1-D convolutions over the
-  columns (no recurrent layer, so NumPy runs it fast). One output column
-  covers 4 crop pixels. Charset: `A–Z 0–9 / - . : space`, plus `Ø`, which
-  some templates use for zero. Two recognizers trained from different
-  seeds are averaged.
-- **Decoding:** CTC prefix beam search (beam 12). The candidates are
-  reranked by the stage 5 grammar (`callsign.score`), weighted by the
-  number of tokens. A callsign from the sender's FSK or CW ID can correct
-  a reading the pixels support (phase 4.5); priors from the user's log are
-  not used yet.
-- **Confidence:** each read carries `exp(log p / n)` over its columns and
-  the weakest column's top probability. Only reads at `CONFIDENT` (0.9) or
-  above, or confirmed by a station ID, are presented as text; the rest are
-  flagged as uncertain. This is
-  the "no hallucination" rule for text: the model may fail to read, but a
-  read it calls confident is right 92 % of the time on validation.
-- **Critic (tried, not used):** the grammar-weighted likelihood of the
-  detected text was meant to rank candidate decodes in `deep_search`. On
-  the card corpus it picked between steered and unsteered decodes no
-  better than always steering (see "Phase 4 results"), so `deep_search`
-  does not call it. `legibility()` stays in `textnet` for phase 5.
+- **Detector:** a 105k-parameter network (0.4 MB) estimates the probability
+  of text in each 4 × 4 cell of the RGB and luma planes.
+- **Line edges:** a second 105k-parameter network (0.4 MB) estimates the
+  bounds of the lettering. TextNet separates lines by vertical position
+  and joins nearby words on the same row.
+- **Recognizer:** TextNet pads each box and scales it to 32 rows. Six
+  convolutions and a series of dilated 1-D convolutions produce one
+  output column per four input pixels. The character set includes
+  `A–Z 0–9 / - . : space` and `Ø` for a slashed zero. TextNet averages
+  two recognizers (760k parameters and 3.0 MB each).
+- **Decoding:** CTC prefix beam search (beam 12) ranks candidate lines
+  with the callsign grammar (`callsign.score`). Station IDs and known
+  callsigns can help resolve uncertain readings.
+- **Confidence:** without an ID or prior match, a confident line needs
+  at least four non-space characters and a score of 0.92 or higher.
+  A replacement from an alternate crop needs 0.98. Less certain lines
+  can appear with question marks (see "Phase 5").
+- **Critic (experimental):** ranking decodes by text likelihood gave the same
+  exact line score as always steering on the simulated
+  card (see "Phase 4 results"). `deep_search` omits this step.
 - **Output to the user (phase 5):** confident lines outlined on the RX
   preview and listed under it, the sender's call in the gallery and the
   log form (`ml/text_reading.py`). See "Phase 5".
@@ -299,7 +292,7 @@ src/open_sstv/core/fskid.py          FSK ID: encoder, decoder
 src/open_sstv/core/cwid.py           CW ID decoder
 src/open_sstv/core/station_id.py     the IDs after a picture, trust
 src/open_sstv/ml/weights/*.npz       shipped weights (LineNet: 2 × 2.9 MB;
-                                     TextNet: 0.4 MB detector,
+                                     TextNet: 0.4 MB detector, 0.4 MB edge model,
                                      2 × 3.0 MB recognizers)
 training/                            torch models, datagen, train loops,
                                      export, parity checks (not packaged)
@@ -517,9 +510,10 @@ right 92 % of the time and keep 80 % of the right ones. Adding the
 weakest-column test raised that to 93 % and cost more right reads, so
 `CONFIDENT` is the confidence alone.
 
-**Real decodes** (`training/textnet/eval_real.py`). Card: the callsign
-card corpus, 310 decoded recordings, 3,720 lines. Meme: 60 hand-labelled
-lines from meme_sources. "Recognizer" reads the labelled box;
+**Evaluation** (`training/textnet/eval_real.py`). The HF channel simulator
+produced 310 recordings of one test card with seven callsigns (3,720
+lines). The meme set contains 60 hand-labelled lines from on-air
+receptions in `meme_sources`. "Recognizer" reads the labelled box;
 "end to end" also finds it.
 
 | | card | meme |
@@ -1007,7 +1001,7 @@ The held-out set `tn_val_bigtext` covers seeds 61019000–61019999
 (1,000 recordings, 1,691 text lines).
 
 Training the detector from scratch with the added data raised end-to-end
-exact matches on `tn_val_bigtext` from 20.6% to 24.8%. On real cards,
+exact matches on `tn_val_bigtext` from 20.6% to 24.8%. On the simulated card,
 confident callsign counts (right/wrong) changed from 284/24 to 227/48,
 and false boxes nearly doubled. Fine-tuning the original detector gave
 197/27. Neither version shipped. `train_det --init` loads exported weights
@@ -1015,7 +1009,7 @@ with identity BatchNorm. `train_det` now shuffles validation pictures to
 include all validation directories in the per-epoch check.
 
 Fine-tuning the original recognizers with the full training split raised
-confidence on cards. At similar misread counts, this pair gave 295/34
+confidence on the simulated card. At similar misread counts, this pair gave 295/34
 against 327/37 for the original pair at a lower threshold. The pair
 shipped in `2b96f04` used a quarter of the added training data (4,750
 recordings) for 12 epochs of fine-tuning from the original weights with
@@ -1025,11 +1019,11 @@ audio input and a learning rate of 5e-4.
 | --- | --- | --- |
 | `tn_val_bigtext` | 72/3 → 91/4 | 20.6% → 21.6% |
 | `tn_val` (regular synthetic) | 216/5 → 234/7 | 27.2% → 27.1% |
-| Real cards (310 pictures) | 284/24 → 311/28 | |
+| Simulated card (310 pictures) | 284/24 → 311/28 | |
 | Live receive (restored copies, 293 pictures) | 283/25 → 308/27 | |
 | Memes | 11/0 → 11/0 | |
 
-At 28 misreads on cards, the original pair gave about 297 correct callsigns.
+At 28 misreads on the simulated card, the original pair gave about 297 correct callsigns.
 With `SURE_CHAR` unchanged at 0.7, the share of displayed reads with every
 unmarked character correct went from 74.7% to 74.8%. On the Scottie S1
 picture, confidence rose from 0.90 to 0.97 for "CQ SSTV" and from 0.56
@@ -1051,11 +1045,11 @@ compared with 9 MB for the full recording.
 
 Fine-tuning the shipped detector with audio improved exact matches on
 large synthetic text (21.4% → 25.6%) and increased confident callsign
-reads on weak signals (83 → 94). On real cards, confident callsigns
+reads on weak signals (83 → 94). On the simulated card, confident callsigns
 went from 311 right / 28 wrong to 281 right / 35 wrong. Cell F1 for
 the same model was 0.720 with audio and 0.717 without it.
 
-Every retrained detector lost accuracy on cards. Recognition depended
+Every retrained detector lost accuracy on the simulated card. Recognition depended
 on box height even with labelled boxes. Adding 2 px above and below
 each labelled box changed confident callsigns from 530 / 41 to 412 / 23.
 The median ratio of box height to text height was 1.08 for the shipped
@@ -1070,7 +1064,7 @@ can interpolate between cell centres to locate the top and bottom
 where the map crosses `textnet.BOX_EDGE`. The default is `None`.
 
 With both changes and `BOX_EDGE` set to 0.65, the audio detector gave
-20.4% exact line matches on cards compared with 18.9% for the shipped
+20.4% exact line matches on the simulated card compared with 18.9% for the shipped
 detector. At 28 wrong callsigns, the correct counts were 316 and 311.
 Nearby settings shifted the count by ±30. Reading each box again
 2 px tighter and keeping the higher-confidence result worked no better
@@ -1283,7 +1277,7 @@ several crops increases the chance of a high score for an incorrect call.
 Overlapping crops often produce the same error, so requiring agreement
 between two crops did not improve accuracy.
 
-The table counts callsigns classified as confident on the real card corpus.
+The table counts callsigns classified as confident on the simulated card.
 The threshold for the original box was 0.90 in all four tests.
 
 | Extra boxes | Threshold for extra boxes | Correct | Incorrect |
@@ -1291,18 +1285,124 @@ The threshold for the original box was 0.90 in all four tests.
 | None | N/A | 311 | 28 |
 | Trimmed and widened | 0.90 | 498 | 63 |
 | Trimmed and widened | 0.95 | 405 | 39 |
-| Trimmed and widened (default) | 0.97 | 371 | 32 |
+| Trimmed and widened (previous default) | 0.97 | 371 | 32 |
 
 On memes, the number of confident errors stayed at zero across the 15
-confident callsign reads at the default threshold.
+confident callsign reads at the previous default threshold.
 
-Below 0.97, a replacement line can still appear with `?` in place of
+In this test, a replacement below 0.97 could still appear with `?` in place of
 uncertain characters. Only confident lines qualify for automatic entry.
 
 Each extra crop took about 16 ms. Reading a 320 × 256 card took about
 0.18 s without the extra crops and about 1 s with them. During reception,
 up to 16 live updates per picture use `read_text(..., reread=False)`.
 The final read includes the extra crops.
+
+## On-air test set and line edges (21 Dec 2026)
+
+The finder places boxes on a 4-pixel grid. A box can include a drop
+shadow or the sides of extruded letters. A callsign close to a report
+such as `595` below it can fall in the same tall box. Reading both as
+one line often produces garbled text.
+
+**Line edges.** The finder selects the same text cells as before. For
+each cell, `textnet_edges.npz` estimates the distances to the left, top,
+right, and bottom edges of the line. The model shares the finder's
+architecture and started with its weights except for a new output layer.
+Training ran for 14 epochs on 17,839 generated pictures. The labels
+enclose the letters alone, excluding shadows.
+
+For each cell, the line height is the sum of the predicted distances
+to the top and bottom in pixels, with a minimum of 4 pixels. Horizontal
+or vertical neighbours connect if their predicted line centres differ
+vertically by at most 0.3 times the smaller of the two heights
+(`LINE_SPLIT`). Each box edge is the median of the predicted positions.
+The top and bottom use all cells in the group. The left and right edges
+use cells near the respective ends.
+
+Mean absolute edge errors on generated validation pictures are fractions
+of the labelled line height.
+
+| Edge | Finder alone | With edge model |
+|---|---:|---:|
+| Left | 0.49 | 0.37 |
+| Top | 0.11 | 0.06 |
+| Right | 0.42 | 0.34 |
+| Bottom | 0.13 | 0.08 |
+
+**Line readers.** Both readers received 10 epochs of fine-tuning on
+71,986 generated lines. With `train_rec --box-errors`, three in four
+training boxes included offsets sampled from measured errors in the
+refined boxes. The confidence threshold for the first crop (`CONFIDENT`)
+rose from 0.90 to 0.92. For alternate crops (`REREAD_CONFIDENT`) it rose
+from 0.97 to 0.98.
+
+**On-air evaluation.** Decoding 387 recordings from 16–21 Dec 2026 with
+the same search as **Decode Audio** produced 316 pictures. Manual
+transcription covered 489 lines in 187 pictures, with approximate boxes.
+Only the 414 lines marked certain counted towards the line scores.
+The set stayed local and was never committed or used for training.
+
+The split groups pictures by estimated sending station, using the picture
+key when no callsign is available. Tuning used `dev`. The final settings
+were scored once on `test`. The previous reader's misses on both halves
+were read through before the edge model was designed, so `test` is held
+out from tuning but was not unseen.
+
+| Split | Pictures | Scored lines | Callsigns |
+|---|---:|---:|---:|
+| dev | 62 | 124 | 55 |
+| test | 125 | 290 | 140 |
+
+To score the test split and list the causes of missed lines, run
+
+```
+python -m training.textnet.onair_set score --split test --causes
+```
+
+For each labelled line, combine readings that cover at least 30% of its
+box in left-to-right order. The line counts as correct if the combined
+text contains the transcription after normalization and removal of
+spaces. Count each callsign once per picture. A match with a certain
+label counts as correct. A callsign absent from all labels counts as wrong.
+
+The arrows show the change from the previous settings and models
+to the new ones. Both callsign columns count confident readings only.
+
+| Split | Lines read | Correct callsigns | Wrong callsigns |
+|---|---:|---:|---:|
+| test | 177 → 200 of 290 | 76 → 80 of 140 | 3 → 2 |
+| dev | 68 → 78 of 124 | 19 → 20 of 55 | 0 → 0 |
+
+Of the 90 missed test lines, 41 were misread, 19 went undetected, and
+13 had a box that cut off part of the line. Another 9 read correctly
+only in the hand-labelled box, and 8 remained merged with another line.
+Both wrong confident callsigns lost the first letter of a stacked column.
+`VE2JCW` became `E2JCW`, and `KS4OT` became `S4OT`.
+
+**Simulated card and on-air memes.** On the simulated card, confident
+callsigns changed from 371 correct and 32 wrong to 396 correct and 33
+wrong. The table compares the new boxes with both pairs of readers.
+Thresholds are for the first crop and alternate crops, respectively.
+
+| Readers with new boxes | Thresholds | Correct | Wrong |
+|---|---|---:|---:|
+| New, shipped settings | 0.92 / 0.98 | 396 | 33 |
+| New, previous thresholds | 0.90 / 0.97 | 464 | 54 |
+| Previous readers | 0.92 / 0.97 | 316 | 30 |
+
+The new boxes and fine-tuned readers ship together. On the on-air memes,
+correct confident callsigns fell from 15 to 13, with no wrong confident
+callsigns in either run.
+
+A pass at quarter scale for very large letters left the scores unchanged.
+Lowering the finder threshold to 0.3 or 0.4 reduced the number of
+confident readings. Neither change shipped.
+
+**Speed and memory.** The edge model adds about 0.05 s per read on a
+desktop CPU. Before the edge model, the cache held four of the six text
+models, so each read reloaded some weights from disk. All models now
+stay in memory after loading.
 
 ## Phases
 

@@ -64,8 +64,12 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   paths most CW reads aren't trusted and aren't shown.
   **Decode Audio** reads the IDs after every image in the file, and the
   gallery shows each image's trusted ID under its thumbnail.
-- After reception, a second pass over unclear text can recover callsigns
-  when the first crop includes a shadow or cuts off a letter.
+- Closely spaced lines, such as a callsign above a signal report, can
+  now appear in separate boxes. The boxes fit the letters more closely
+  and leave out shadows. After reception, Open-SSTV retries unclear
+  lines with different crops and applies a higher confidence threshold
+  to replacement readings. On the on-air test set, Open-SSTV read
+  200 of 290 lines correctly, up from 177.
 - **Text on received images.** Open-SSTV reads the text on each received
   image and outlines the lines it reads with confidence on the preview
   (saved images are unchanged), lists them under it, and shows them in

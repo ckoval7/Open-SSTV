@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from functools import lru_cache
+from functools import cache
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -47,12 +47,14 @@ DET_STRIDE = 4  # picture pixels per detector cell
 DET_IN_AUDIO = 4 + 3 * 4 + 6 + 2  # picture, ``AudioPlanes.dense``, two flags (see ``det_input``)
 DET_THRESHOLD = 0.5
 BOX_EDGE: float | None = None  # map level a box's top and bottom are drawn at (``boxes_from_map``)
+EDGE_UNIT = 16.0  # pixels per unit of the edge model's outputs
+EDGE_REACH = 48.0  # a cell says where a line's left or right end is only from this near
 MERGE_GAP = 0.8  # of the line height: word spaces are 0.3-0.6
 GRAMMAR_WEIGHT = 1.0
 # A reading at or above this confidence is shown as read; below it, as a
-# guess. On generated validation lines, 92 % of the callsigns read at 0.9
-# or above are right, and 80 % of the right ones clear it.
-CONFIDENT = 0.9
+# guess. On 187 on-air pictures, 100 callsigns read at or above it were right
+# and 2 wrong (``training/textnet/onair_set.py``).
+CONFIDENT = 0.92
 #: ... and has at least this many characters (spaces aside). On the card
 #: corpus and meme_sources (421 confident reads), 19 of the 24 two- and
 #: three-character ones matched no text in the picture: small marks the
@@ -84,6 +86,8 @@ PRIOR_MARGIN = 1.0
 PRIOR_CONFIDENT = 0.6
 REC_FILES = ("textnet_rec.npz", "textnet_rec2.npz")  # an ensemble; missing files are skipped
 DET_FILE = "textnet_det.npz"
+EDGE_FILE = "textnet_edges.npz"  # line edges (``edge_maps``); the finder's own boxes without it
+LINE_SPLIT = 0.3  # of the text height: cells whose lines' middles differ more are separate lines
 _LUMA = np.array([0.299, 0.587, 0.114], np.float32)
 
 
@@ -260,19 +264,117 @@ def detect_map(w: rt.Weights, rgb: NDArray,
                audio: AudioPlanes | None = None) -> NDArray[np.float32]:
     """Detector: ``(H, W, 3)`` picture (and its audio planes) to text
     probability per ``DET_STRIDE`` cell."""
+    return rt.sigmoid(_fcn(w, fit_crop(det_input(rgb, audio), w["d1.weight"].shape[1]))[0])
+
+
+def edge_maps(w: rt.Weights, rgb: NDArray) -> NDArray[np.float32]:
+    """Predict distances from each cell centre to the four edges of its text line.
+
+    ``w`` contains the edge model weights. ``rgb`` is an ``(H, W, 3)`` uint8 picture.
+
+    Return a float32 array of shape ``(4, h, w)`` on the detector grid. The channels
+    give left, top, right, and bottom distances in units of ``EDGE_UNIT`` pixels.
+
+    Raises:
+        KeyError: If ``w`` lacks a required tensor or the dilation list.
+    """
+    return _fcn(w, _planes(rgb))
+
+
+def _fcn(w: rt.Weights, x: NDArray) -> NDArray[np.float32]:
     relu = rt.relu
-    x = fit_crop(det_input(rgb, audio), w["d1.weight"].shape[1])
     x = relu(_conv(w, "d1", x, stride=2, padding=1))
     x = relu(_conv(w, "d2", x, padding=1))
     x = relu(_conv(w, "d3", x, stride=2, padding=1))
     for i, d in enumerate(w.meta["dilations"]):
         x = x + relu(_conv(w, f"r{i}", x, padding=d, dilation=d))
-    return rt.sigmoid(_conv(w, "head", x)[0])
+    return _conv(w, "head", x)
 
 
 # --------------------------------------------------------------------------
 # Boxes from the heatmap
 # --------------------------------------------------------------------------
+
+def refine_box(box: tuple[int, int, int, int], prob: NDArray, edges: NDArray,
+               shape: tuple[int, int], threshold: float = DET_THRESHOLD
+               ) -> tuple[int, int, int, int]:
+    """Fit a line box to the predicted letter edges.
+
+    ``box`` is (left, top, right, bottom) in pixels. ``shape`` is the picture's
+    (height, width). Use cells in the ``(h, w)`` probability map ``prob`` above
+    ``threshold`` and their distances in ``edges``, the output of ``edge_maps``.
+
+    Return the fitted pixel box in the same order. Keep the original if no cells
+    qualify or either dimension falls below 35% of its original size.
+    """
+    x0, y0, x1, y1 = box
+    s = DET_STRIDE
+    r0, r1, c0, c1 = y0 // s, -(-y1 // s), x0 // s, -(-x1 // s)
+    ys, xs = np.nonzero(prob[r0:r1, c0:c1] > threshold)
+    if not len(ys):
+        return box
+    ys, xs = ys + r0, xs + c0
+    cy, cx = (ys + 0.5) * s, (xs + 0.5) * s
+    d = edges[:, ys, xs] * EDGE_UNIT
+    top, bottom = float(np.median(cy - d[1])), float(np.median(cy + d[3]))
+    near = min(EDGE_REACH, max(2.0 * s, float(y1 - y0)))
+    a, b = cx < cx.min() + near, cx > cx.max() - near
+    left, right = float(np.median((cx - d[0])[a])), float(np.median((cx + d[2])[b]))
+    out = (max(0, round(left)), max(0, round(top)),
+           min(shape[1], round(right)), min(shape[0], round(bottom)))
+    if out[3] - out[1] < 0.35 * (y1 - y0) or out[2] - out[0] < 0.35 * (x1 - x0):
+        return box
+    return out
+
+
+def lines_from_maps(prob: NDArray, edges: NDArray, shape: tuple[int, int],
+                    threshold: float = DET_THRESHOLD, min_cells: int = 3
+                    ) -> list[tuple[tuple[int, int, int, int], float]]:
+    """Separate adjacent text lines by their predicted vertical centres.
+
+    ``prob`` is the ``(h, w)`` text probability map and ``edges`` is the output of
+    ``edge_maps`` on the same grid. ``shape`` is the picture's (height, width) in pixels.
+    Each group must contain at least ``min_cells`` cells with probability above ``threshold``.
+
+    Return a list of (box, score) pairs after merging nearby words. Each box gives
+    (left, top, right, bottom) in pixels. Scores are mean cell probabilities,
+    weighted by box area when merging.
+    """
+    from scipy import sparse
+    from scipy.sparse import csgraph
+
+    on = prob > threshold
+    n = int(on.sum())
+    if n == 0:
+        return []
+    s = DET_STRIDE
+    idx = np.full(on.shape, -1)
+    idx[on] = np.arange(n)
+    cy = (np.arange(on.shape[0])[:, None] + 0.5) * s
+    mid = cy + (edges[3] - edges[1]) * EDGE_UNIT / 2
+    height = np.maximum((edges[3] + edges[1]) * EDGE_UNIT, 4.0)
+    pairs = []
+    for a, b in (((slice(None), slice(None, -1)), (slice(None), slice(1, None))),
+                 ((slice(None, -1), slice(None)), (slice(1, None), slice(None)))):
+        near = np.abs(mid[a] - mid[b]) <= LINE_SPLIT * np.minimum(height[a], height[b])
+        k = on[a] & on[b] & near
+        pairs.append(np.stack([idx[a][k], idx[b][k]]))
+    i, j = np.concatenate(pairs, axis=1)
+    graph = sparse.coo_matrix((np.ones(len(i)), (i, j)), (n, n))
+    _, lab = csgraph.connected_components(graph, directed=False)
+    ys, xs = np.nonzero(on)
+    out = []
+    for g in range(lab.max() + 1):
+        gy, gx = ys[lab == g], xs[lab == g]
+        if len(gy) < min_cells:
+            continue
+        cells = np.zeros_like(prob)
+        cells[gy, gx] = 1.0
+        rough = (int(gx.min()) * s, int(gy.min()) * s, min(shape[1], (int(gx.max()) + 1) * s),
+                 min(shape[0], (int(gy.max()) + 1) * s))
+        out.append((refine_box(rough, cells, edges, shape), float(prob[gy, gx].mean())))
+    return merge_boxes(out)
+
 
 def merge_boxes(boxes: list[tuple[tuple[int, int, int, int], float]], gap: float = MERGE_GAP
                 ) -> list[tuple[tuple[int, int, int, int], float]]:
@@ -371,13 +473,19 @@ def detect_boxes(det: rt.Weights, rgb: NDArray,
     added. ``audio`` are the picture's audio planes, halved with it.
     """
     h, w = rgb.shape[:2]
-    boxes = [b for b, _ in boxes_from_map(detect_map(det, rgb, audio), (h, w), edge=BOX_EDGE)]
+    edges = _load(EDGE_FILE)
+
+    def find(img: NDArray, planes: AudioPlanes | None) -> list[tuple[int, int, int, int]]:
+        prob = detect_map(det, img, planes)
+        found = (boxes_from_map(prob, img.shape[:2], edge=BOX_EDGE) if edges is None
+                 else lines_from_maps(prob, edge_maps(edges, img), img.shape[:2]))
+        return [b for b, _ in found]
+
+    boxes = find(rgb, audio)
     if h >= 64 and w >= 64:
         hh, hw = h // 2, w // 2
         half = rgb[:hh * 2, :hw * 2].reshape(hh, 2, hw, 2, 3).mean(axis=(1, 3))
-        small = audio.half() if audio is not None else None
-        half_map = detect_map(det, np.round(half).astype(np.uint8), small)
-        for b, _ in boxes_from_map(half_map, (hh, hw), edge=BOX_EDGE):
+        for b in find(np.round(half).astype(np.uint8), audio.half() if audio is not None else None):
             big = (2 * b[0], 2 * b[1], min(w, 2 * b[2]), min(h, 2 * b[3]))
             if big[3] - big[1] < BIG_TEXT_MIN_H:
                 continue
@@ -577,7 +685,7 @@ def rerank(
 # Public entry points
 # --------------------------------------------------------------------------
 
-@lru_cache(maxsize=4)
+@cache  # every model stays loaded: one read uses them all
 def _load(name: str) -> rt.Weights | None:
     path = rt.WEIGHTS_DIR / name
     return rt.load(path) if path.exists() else None
@@ -763,10 +871,9 @@ REREAD_TRIMS = (0.25, 0.33)
 REREAD_WIDEN = 0.3
 #: Minimum box height in pixels for a second pass.
 REREAD_MIN_H = 12
-#: Confidence threshold for the best result from the extra boxes. With this
-#: threshold, correct callsigns classified as confident on the card corpus
-#: increased from 311 to 371 and incorrect callsigns from 28 to 32.
-REREAD_CONFIDENT = 0.97
+#: Confidence threshold for the best result from the extra boxes: the best of
+#: ten reads is luckier than one, so it needs more than ``CONFIDENT``.
+REREAD_CONFIDENT = 0.98
 
 
 def reread_boxes(box: tuple[int, int, int, int], shape: tuple[int, ...]

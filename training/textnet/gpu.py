@@ -2,7 +2,7 @@
 
 The app runs TextNet in NumPy (``open_sstv.ml.textnet``). Scoring the
 hold-outs that way keeps every CPU core busy, so evaluation scripts call
-``install()`` first: it replaces ``textnet.detect_map`` and
+``install()`` first: it replaces ``textnet._fcn`` (finder and edges) and
 ``textnet.recognize_logits`` with PyTorch versions that read the same
 shipped ``.npz`` weights (batch norm already folded in). Box finding and
 beam search stay in NumPy. ``parity()`` checks the two agree.
@@ -16,8 +16,9 @@ import torch.nn.functional as F
 from open_sstv.ml import runtime as rt
 from open_sstv.ml import textnet as tn
 
-_NUMPY = (tn.detect_map, tn.recognize_logits)
-_cache: dict[int, dict[str, torch.Tensor]] = {}
+_NUMPY = (tn.detect_map, tn.recognize_logits, tn._fcn)
+# Keyed by id, with the weights kept alive: a freed object's id gets reused.
+_cache: dict[int, tuple[rt.Weights, dict[str, torch.Tensor]]] = {}
 
 
 def _t(w: rt.Weights, device: torch.device) -> dict[str, torch.Tensor]:
@@ -25,8 +26,9 @@ def _t(w: rt.Weights, device: torch.device) -> dict[str, torch.Tensor]:
     if got is None:
         got = {k: torch.from_numpy(np.ascontiguousarray(v)).to(device)
                for k, v in w.tensors.items()}
-        _cache[id(w)] = got
-    return got
+        _cache[id(w)] = (w, got)
+        return got
+    return got[1]
 
 
 def _conv(t: dict, name: str, x: torch.Tensor, **kw) -> torch.Tensor:
@@ -59,25 +61,24 @@ def install(device: str = "cuda") -> torch.device:
         return torch.log_softmax(logits, -1).float().cpu().numpy()
 
     @torch.inference_mode()
-    def detect_map(w: rt.Weights, rgb: np.ndarray, audio=None) -> np.ndarray:
+    def fcn(w: rt.Weights, x: np.ndarray) -> np.ndarray:
         t = _t(w, dev)
         relu = F.relu
-        x = tn.fit_crop(tn.det_input(rgb, audio), w["d1.weight"].shape[1])
         x = torch.from_numpy(np.ascontiguousarray(x))[None].to(dev)
         x = relu(_conv(t, "d1", x, stride=2, padding=1))
         x = relu(_conv(t, "d2", x, padding=1))
         x = relu(_conv(t, "d3", x, stride=2, padding=1))
         for i, d in enumerate(w.meta["dilations"]):
             x = x + relu(_conv(t, f"r{i}", x, padding=d, dilation=d))
-        return torch.sigmoid(_conv(t, "head", x)[0, 0]).float().cpu().numpy()
+        return _conv(t, "head", x)[0].float().cpu().numpy()
 
-    tn.detect_map, tn.recognize_logits = detect_map, recognize_logits
+    tn._fcn, tn.recognize_logits = fcn, recognize_logits
     return dev
 
 
 def uninstall() -> None:
     """Put the NumPy forward passes back."""
-    tn.detect_map, tn.recognize_logits = _NUMPY
+    tn.detect_map, tn.recognize_logits, tn._fcn = _NUMPY
 
 
 def parity(seed: int = 0) -> float:
@@ -86,6 +87,9 @@ def parity(seed: int = 0) -> float:
     rng = np.random.default_rng(seed)
     rgb = rng.integers(0, 256, (96, 160, 3), dtype=np.uint8)
     crop = tn.crop_line(rgb, (8, 20, 120, 44))
-    a = (_NUMPY[0](det, rgb), _NUMPY[1](recs[0], crop))
+    fast = tn._fcn
+    tn._fcn = _NUMPY[2]
+    a = (tn.detect_map(det, rgb), _NUMPY[1](recs[0], crop))
+    tn._fcn = fast
     b = (tn.detect_map(det, rgb), tn.recognize_logits(recs[0], crop))
     return float(max(np.abs(x - y).max() for x, y in zip(a, b, strict=True)))

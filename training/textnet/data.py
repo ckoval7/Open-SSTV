@@ -182,9 +182,31 @@ def column_crops(dirs: list[str | Path]) -> dict:
     return out
 
 
-def jitter_crop(patch: np.ndarray, box, rng: np.random.Generator | None, audio=None) -> np.ndarray:
-    """``tn.crop_line`` of ``box`` in ``patch`` (and its ``audio``), with the box moved and resized at random."""
+def jitter_crop(patch: np.ndarray, box, rng: np.random.Generator | None, audio=None,
+                errors: np.ndarray | None = None) -> np.ndarray:
+    """Prepare a line for recognition with optional random changes to its box.
+
+    ``patch`` is an RGB array. ``box`` gives (left, top, right, bottom) in patch
+    pixels. ``audio`` supplies optional audio planes aligned with the patch.
+    Pass a NumPy generator as ``rng`` for training or None to disable random changes.
+    With ``errors``, each training crop has a 75% chance of using a random row
+    of this (N, 4) array of offsets in box order, measured in line heights.
+
+    Return a float32 array of shape ``(C, CROP_H, W)`` with RGB, luma, and any
+    audio channels and mode flags.
+
+    Raises:
+        ValueError: If sampling from an empty error array.
+    """
     x0, y0, x1, y1 = box
+    if rng is not None and errors is not None and rng.random() < 0.75:
+        h = y1 - y0
+        e = errors[rng.integers(len(errors))] * h
+        x0, y0, x1, y1 = x0 + e[0], y0 + e[1], x1 + e[2], y1 + e[3]
+        if rng.random() < 0.3:
+            s = rng.uniform(0.85, 1.15)
+            y0, y1 = (y0 + y1) / 2 - (y1 - y0) * s / 2, (y0 + y1) / 2 + (y1 - y0) * s / 2
+        rng = None
     if rng is not None:
         h = y1 - y0
         x0 += rng.normal(0, 0.15) * h

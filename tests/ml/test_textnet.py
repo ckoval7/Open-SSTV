@@ -257,11 +257,52 @@ def test_big_text_is_found_at_half_scale(monkeypatch) -> None:
             p[27:29, 20:35] = 0.9
         return p
     monkeypatch.setattr(tn, "detect_map", fake_map)
+    monkeypatch.setattr(tn, "_load", lambda name: None)  # the finder's own boxes
     boxes = tn.detect_boxes(None, np.zeros((256, 320, 3), np.uint8))
     assert calls == [(256, 320, 3), (128, 160, 3)]
     assert (160, 220, 280, 232) in boxes
     assert (0, 8, 280, 72) in boxes
     assert len(boxes) == 2
+
+
+def _edge_maps(boxes: list[tuple[int, int, int, int]], shape: tuple[int, int]) -> np.ndarray:
+    """What a perfect edge model says on ``shape`` cells about the nearest of ``boxes``."""
+    cy, cx = (np.arange(shape[0]) + 0.5) * 4, (np.arange(shape[1]) + 0.5) * 4
+    out = np.zeros((4, *shape), np.float32)
+    for i, y in enumerate(cy):
+        x0, y0, x1, y1 = min(boxes, key=lambda b: abs((b[1] + b[3]) / 2 - y))
+        for j, x in enumerate(cx):
+            d = np.minimum((x - x0, y - y0, x1 - x, y1 - y), tn.EDGE_REACH)
+            out[:, i, j] = d / tn.EDGE_UNIT
+    return out
+
+
+def test_touching_lines_come_apart_at_their_own_edges() -> None:
+    lines = [(10, 9, 110, 30), (10, 34, 70, 55)]
+    prob = np.zeros((20, 40))
+    prob[2:14, 2:28] = 0.9  # one region over both lines
+    prob[8:14, 18:] = 0.0
+    assert len(tn.boxes_from_map(prob, (80, 160))) == 1
+    got = sorted((b for b, _ in tn.lines_from_maps(prob, _edge_maps(lines, prob.shape), (80, 160))),
+                 key=lambda b: b[1])
+    assert got == lines
+
+
+def test_a_box_drops_the_shadow_the_finder_took_in() -> None:
+    letters = (10, 20, 90, 40)
+    prob = np.zeros((20, 40))
+    prob[2:10, 2:24] = 0.9  # from row 8: the shadow above the letters
+    edges = _edge_maps([letters], prob.shape)
+    assert tn.refine_box((8, 8, 96, 40), prob, edges, (80, 160)) == letters
+
+
+def test_a_box_the_edges_would_collapse_is_kept() -> None:
+    prob = np.full((10, 20), 0.9)
+    assert tn.refine_box((0, 0, 80, 40), prob, np.zeros((4, 10, 20)), (40, 80)) == (0, 0, 80, 40)
+
+
+def test_every_model_stays_loaded() -> None:
+    assert tn._load.cache_info().maxsize is None  # one read uses them all
 
 
 def test_box_edges_can_sit_between_cell_centres() -> None:

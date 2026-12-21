@@ -28,8 +28,8 @@ class Lines(Dataset):
     """Real lines first, then ``n_synth`` synthetic ones (``synth.synth_line``), new each epoch."""
 
     def __init__(self, d: dict, train: bool, n_synth: int = 0, n_in: int = 4,
-                 drop_audio: float = 0.0) -> None:
-        self.d, self.train, self.n_synth = d, train, n_synth
+                 drop_audio: float = 0.0, errors: np.ndarray | None = None) -> None:
+        self.d, self.train, self.n_synth, self.errors = d, train, n_synth, errors
         self.n_in, self.drop_audio = n_in, drop_audio
         self.n_real = len(d["texts"])
 
@@ -47,7 +47,7 @@ class Lines(Dataset):
                 audio = AudioPlanes.from_bytes(self.d["audio"][i])
         if audio is not None and self.train and rng.random() < self.drop_audio:
             audio = None  # so the model still reads pictures that come without audio
-        x = tn.fit_crop(data.jitter_crop(patch, box, rng, audio), self.n_in)
+        x = tn.fit_crop(data.jitter_crop(patch, box, rng, audio, self.errors), self.n_in)
         return torch.from_numpy(x), torch.tensor(tn.encode_label(text), dtype=torch.long), i
 
 
@@ -147,6 +147,7 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--audio", action="store_true", help="audio planes as extra input (``ml.audio_planes``)")
     ap.add_argument("--drop-audio", type=float, default=0.2, help="share of audio lines trained without it")
+    ap.add_argument("--box-errors", help="the finder's box errors (``train_edges``'s ``_errors.npy``)")
     ap.add_argument("--stacked", action="store_true",
                     help="train on stacked-letter strips (``data.stack_strips``)")
     ap.add_argument("--vertical", action="store_true",
@@ -169,7 +170,8 @@ def main() -> None:
     model = Recognizer(n_in=n_in).to(dev)
     if a.init:
         model.load_state_dict(widen_input(torch.load(a.init), n_in))
-    tl = DataLoader(Lines(tr, True, a.synth, n_in, a.drop_audio), batch_sampler=ByWidth(tr, a.batch, True, a.synth), collate_fn=collate,
+    errors = np.load(a.box_errors) if a.box_errors else None
+    tl = DataLoader(Lines(tr, True, a.synth, n_in, a.drop_audio, errors), batch_sampler=ByWidth(tr, a.batch, True, a.synth), collate_fn=collate,
                     num_workers=a.workers, persistent_workers=True)
     vl = DataLoader(Lines(va, False, 0, n_in), batch_sampler=ByWidth(va, 128, False), collate_fn=collate,
                     num_workers=4)
