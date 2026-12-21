@@ -19,7 +19,7 @@ never change the picture.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
@@ -756,6 +756,63 @@ def read_line(rgb: NDArray, box: tuple[int, int, int, int],
                     weakest(logp), match, chars, prior)
 
 
+#: Trim these fractions of the box height from the top or bottom to exclude
+#: shadows or underlines. Widen each box by REREAD_WIDEN times its height
+#: on each side to include clipped letters.
+REREAD_TRIMS = (0.25, 0.33)
+REREAD_WIDEN = 0.3
+#: Minimum box height in pixels for a second pass.
+REREAD_MIN_H = 12
+#: Confidence threshold for the best result from the extra boxes. With this
+#: threshold, correct callsigns classified as confident on the card corpus
+#: increased from 311 to 371 and incorrect callsigns from 28 to 32.
+REREAD_CONFIDENT = 0.97
+
+
+def reread_boxes(box: tuple[int, int, int, int], shape: tuple[int, ...]
+                 ) -> list[tuple[int, int, int, int]]:
+    """Return alternate crops of ``box`` within the image width given by ``shape``.
+
+    Return four trimmed boxes and wider versions of all five boxes, including
+    the original. Return an empty list for heights below ``REREAD_MIN_H``.
+    """
+    x0, y0, x1, y1 = box
+    h = y1 - y0
+    if h < REREAD_MIN_H:
+        return []
+    out = []
+    for f in REREAD_TRIMS:
+        d = round(f * h)
+        out += [(x0, y0 + d, x1, y1), (x0, y0, x1, y1 - d)]
+    width = shape[1]
+    for b in [*out, box]:
+        d = round(REREAD_WIDEN * (b[3] - b[1]))
+        out.append((max(0, b[0] - d), b[1], min(width, b[2] + d), b[3]))
+    return out
+
+
+def read_box(rgb: NDArray, box: tuple[int, int, int, int],
+             rec: rt.Weights | tuple[rt.Weights, ...] | None = None, **kw) -> TextRead | None:
+    """Return the highest-scoring read and its box, or None if the first read fails.
+
+    For a low-confidence result with at least ``MIN_CONFIDENT_CHARS`` non-space
+    characters, try the crops from ``reread_boxes``. If a replacement scores
+    below ``REREAD_CONFIDENT``, cap its confidence below ``CONFIDENT``.
+    """
+    first = read_line(rgb, box, rec, **kw)
+    if first is None or first.confident or (
+            len(first.text.replace(" ", "")) < MIN_CONFIDENT_CHARS):
+        return first
+    best = first
+    for b in reread_boxes(box, rgb.shape):
+        r = read_line(rgb, b, rec, **kw)
+        if r is not None and r.confidence > best.confidence:
+            best = r
+    if best is not first and CONFIDENT <= best.confidence < REREAD_CONFIDENT:
+        best = replace(best, confidence=0.99 * CONFIDENT)
+    return best
+
+
 def _vouch(text: str, chars: tuple[float, ...], call: str) -> tuple[float, ...]:
     """``chars`` with the word ``call`` of ``text`` set sure: a station ID read it."""
     out, pos = list(chars), 0
@@ -794,7 +851,7 @@ def read_text(rgb: NDArray,
               *, min_confidence: float = 0.0, min_weakest: float = 0.0,
               known_calls: Sequence[str] = (), likely_calls: Sequence[str] = (),
               recent_calls: Sequence[str] = (), audio: AudioPlanes | None = None,
-              stacked: bool = True) -> list[TextRead]:
+              stacked: bool = True, reread: bool = True) -> list[TextRead]:
     """Find and read every text line on ``rgb`` (``(H, W, 3)`` uint8), top to bottom.
 
     ``audio`` are the picture's audio planes, passed to ``read_line``.
@@ -807,6 +864,9 @@ def read_text(rgb: NDArray,
     picture may well show. All are passed to ``read_line``. Return an empty
     list when the weights are not shipped.
 
+    Set ``reread`` to False to skip alternate crops for low-confidence lines.
+    Each additional crop takes about 16 ms to read.
+
     If ``stacked`` is true and the models are installed, include columns of
     upright letters. Omit lines with at least half their area in one column.
     """
@@ -817,8 +877,9 @@ def read_text(rgb: NDArray,
     rgb = np.asarray(rgb)
     out = []
     for box in detect_boxes(det, rgb, audio):
-        r = read_line(rgb, box, rec, known_calls=known_calls, likely_calls=likely_calls,
-                      recent_calls=recent_calls, audio=audio)
+        read = read_box if reread else read_line
+        r = read(rgb, box, rec, known_calls=known_calls, likely_calls=likely_calls,
+                 recent_calls=recent_calls, audio=audio)
         if r is not None and r.text:
             out.append(r)
     if stacked:

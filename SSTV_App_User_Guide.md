@@ -408,7 +408,9 @@ When the picture finishes, the live text stays
 outlined for a few seconds until the full read replaces it. Only the
 full read fills the **Log QSO** callsign.
 
-Reading takes about a fifth of a second per image. To turn it off, go to
+Allow about a second to read a completed 320 × 256 card image. For unclear
+lines, the final read includes shorter boxes to exclude shadows and wider
+boxes to include clipped letters. To turn off text reading, go to
 **Settings → Audio → Receive** and clear **Read text on received images**.
 
 ---

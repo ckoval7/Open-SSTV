@@ -155,7 +155,9 @@ def read_partial_text(image: object, rows: int,
     margin = max(LIVE_MARGIN, round(LIVE_MARGIN * rgb.shape[0] / 256))
     if rows <= margin:
         return PictureText(())
-    reads = read_text(np.ascontiguousarray(rgb[:rows]), weights, stacked=False,
+    # Live updates can run up to 16 times per picture. Try alternate boxes
+    # only when reading the complete picture.
+    reads = read_text(np.ascontiguousarray(rgb[:rows]), weights, stacked=False, reread=False,
                       likely_calls=likely_calls, recent_calls=recent_calls)
     reads = [r for r in reads if r.box[3] <= rows - margin]
     from open_sstv.ml.stacked import read_stacked  # noqa: PLC0415

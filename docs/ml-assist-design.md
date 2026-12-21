@@ -1263,6 +1263,47 @@ python -m training.textnet.train_rec --vertical --audio --init LINE.pt \
     --train TRAIN --val VAL --out textnet_stackdown.npz --lr 5e-4 --epochs 30
 ```
 
+## Re-reading lines in alternate boxes (21 Dec 2026)
+
+On the K1LNF card, the original box included a blue shadow above the red
+letters. The result was `HKF A4G`. A closer crop gave `K1LNF DE KG2H` with
+a score of 0.96 before capping. The line appeared without any `?` marks but
+fell below the threshold for automatic callsign entry in **Log QSO**.
+
+For a low-confidence line with at least four non-space characters and a
+box at least 12 pixels high, `read_box` compares ten reads in total.
+
+- Start with the detected box.
+- Trim 25% or 33% off either the top or the bottom for four more boxes.
+- Extend each of these five boxes to the left and right by 30% of its
+  height to include letters at the edges.
+
+Keep the text and box with the highest score. Selecting the maximum over
+several crops increases the chance of a high score for an incorrect call.
+Overlapping crops often produce the same error, so requiring agreement
+between two crops did not improve accuracy.
+
+The table counts callsigns classified as confident on the real card corpus.
+The threshold for the original box was 0.90 in all four tests.
+
+| Extra boxes | Threshold for extra boxes | Correct | Incorrect |
+|---|---:|---:|---:|
+| None | N/A | 311 | 28 |
+| Trimmed and widened | 0.90 | 498 | 63 |
+| Trimmed and widened | 0.95 | 405 | 39 |
+| Trimmed and widened (default) | 0.97 | 371 | 32 |
+
+On memes, the number of confident errors stayed at zero across the 15
+confident callsign reads at the default threshold.
+
+Below 0.97, a replacement line can still appear with `?` in place of
+uncertain characters. Only confident lines qualify for automatic entry.
+
+Each extra crop took about 16 ms. Reading a 320 × 256 card took about
+0.18 s without the extra crops and about 1 s with them. During reception,
+up to 16 live updates per picture use `read_text(..., reread=False)`.
+The final read includes the extra crops.
+
 ## Phases
 
 0. Bench harness: a corpus variant with a callsign overlay, OCR metrics,

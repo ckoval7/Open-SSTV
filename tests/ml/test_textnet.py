@@ -321,3 +321,51 @@ def test_a_likely_call_vouches_only_for_a_line_that_reads_well_enough(monkeypatc
     monkeypatch.setattr(tn, "read_logits", lambda rec, crop: poor)
     r = tn.read_line(rgb, (40, 20, 280, 44), rec=("stub",), likely_calls=["K3ABC"])
     assert r is not None and r.prior_match is None and not r.confident
+
+
+# --- doubtful lines read again in other boxes --------------------------------
+
+
+def test_reread_boxes_trim_and_widen() -> None:
+    boxes = tn.reread_boxes((100, 200, 300, 236), (256, 320, 3))
+    assert (100, 209, 300, 236) in boxes  # a quarter off the top
+    assert (100, 200, 300, 224) in boxes  # a third off the bottom
+    assert (89, 200, 311, 236) in boxes  # the box itself, widened
+    assert all(b[0] >= 0 and b[2] <= 320 for b in boxes)
+    assert tn.reread_boxes((0, 0, 50, 10), (256, 320, 3)) == []  # too short
+
+
+def _read(text: str, box: tuple[int, int, int, int], conf: float) -> tn.TextRead:
+    return tn.TextRead(text, box, conf, math.log(conf) * len(text), 1.0, 1.0,
+                       chars=(1.0,) * len(text))
+
+
+def test_read_box_keeps_the_most_confident_reread(monkeypatch: pytest.MonkeyPatch) -> None:
+    box = (100, 200, 300, 236)
+    tight = (100, 209, 300, 236)
+    reads = {box: _read("HKF A4G", box, 0.3), tight: _read("K1LNF DE KG2H", tight, 0.99)}
+    monkeypatch.setattr(tn, "read_line", lambda rgb, b, rec, **kw: reads.get(b, _read("X", b, 0.1)))
+    got = tn.read_box(np.zeros((256, 320, 3), np.uint8), box, ())
+    assert (got.text, got.box, got.confident) == ("K1LNF DE KG2H", tight, True)
+
+
+def test_a_reread_is_confident_only_well_above_the_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    box = (100, 200, 300, 236)
+    tight = (100, 209, 300, 236)
+    reads = {box: _read("HKF A4G", box, 0.3), tight: _read("K1LNF DE KG2H", tight, 0.95)}
+    monkeypatch.setattr(tn, "read_line", lambda rgb, b, rec, **kw: reads.get(b, _read("X", b, 0.1)))
+    got = tn.read_box(np.zeros((256, 320, 3), np.uint8), box, ())
+    assert got.text == "K1LNF DE KG2H" and not got.confident  # shown, not trusted
+
+
+def test_short_or_confident_reads_are_not_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def read_line(rgb, b, rec, **kw):
+        calls.append(b)
+        return _read("73", b, 0.3) if b[0] == 0 else _read("W1XYZ", b, 0.99)
+
+    monkeypatch.setattr(tn, "read_line", read_line)
+    tn.read_box(np.zeros((256, 320, 3), np.uint8), (0, 200, 40, 236), ())
+    tn.read_box(np.zeros((256, 320, 3), np.uint8), (100, 200, 300, 236), ())
+    assert len(calls) == 2
