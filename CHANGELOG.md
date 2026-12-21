@@ -11,6 +11,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Right-click a live RX thumbnail and choose **Deep Decode** to search
+  its recording again. Each result appears as a separate thumbnail
+  alongside the original.
 - **Decode every image in a recording.** Choose Decode Audio on the RX
   panel to add the images from a WAV or FLAC file to the gallery. Run
   `open-sstv-decode in.wav -o out.png --deep` to save them as files.

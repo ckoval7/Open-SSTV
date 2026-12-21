@@ -1247,6 +1247,7 @@ class MainWindow(QMainWindow):
         # monitoring stations (most decodes on a calling frequency are
         # other people's exchanges; this logs only the one that's yours).
         self._rx_panel.log_qso_requested.connect(self._on_gallery_log_qso)
+        self._rx_panel.deep_decode_requested.connect(self._on_deep_decode_requested)
         self._rx_panel.call_clicked.connect(self._on_call_clicked)
 
         # Audio worker -> RX worker (chunks flow across the thread
@@ -2496,8 +2497,30 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
+        self._start_offline_decode(path, f"Decoding {Path(path).name}…")
 
-        self.statusBar().showMessage(f"Decoding {Path(path).name}…")
+    @Slot(str)
+    def _on_deep_decode_requested(self, path: str) -> None:
+        """Start Deep Decode unless a file decode is in progress.
+
+        Args:
+            path: Path to the selected image's recording.
+        """
+        if self._offline_decode_thread is not None:
+            self.statusBar().showMessage(
+                "Decode already in progress — wait for it to finish.", 3000
+            )
+            return
+        self._start_offline_decode(path, "Searching the recording for images…")
+
+    def _start_offline_decode(self, path: str, status: str) -> None:
+        """Start the background search shared by Decode Audio and Deep Decode.
+
+        Args:
+            path: Path to the audio file to search.
+            status: Status bar message to display when the search starts.
+        """
+        self.statusBar().showMessage(status)
 
         # Audit #4: remember the source file so the logbook draft can be
         # stamped with the recording's own clock instead of "now".
@@ -3588,6 +3611,9 @@ class MainWindow(QMainWindow):
         if not offline and getattr(live, "shown", ()):
             self._rx_panel.set_picture_text(image_key, live, None)
         self._keep_audio_for_text(pil_image, pending_audio, mode)
+        if pending_audio is not None:
+            # For the gallery's Deep Decode.
+            self._rx_panel.set_recording(image_key, *pending_audio, path=audio_path)
         self._last_rx_image = (image_key, pil_image)
         self._request_picture_text(image_key, pil_image, [])
 

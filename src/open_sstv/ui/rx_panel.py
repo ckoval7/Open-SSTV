@@ -63,6 +63,8 @@ from open_sstv.ui.workers import RX_LISTENING
 _LISTEN_STALL_S: float = 2.6
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from PIL.Image import Image as PILImage
 
 
@@ -79,6 +81,8 @@ class RxPanel(QWidget):
     #: v0.4: relay of the gallery's *Log QSO…* context action.
     #: MainWindow builds the draft and opens the capture dialog.
     log_qso_requested = Signal(object, object, int)  # (PIL.Image, Mode, gallery key)
+    #: Forwards the recording path from the gallery for Deep Decode.
+    deep_decode_requested = Signal(str)
     #: The user clicked a callsign read on the preview or in the line under
     #: it: the call to put in the QSO panel's ToCall.
     call_clicked = Signal(str)
@@ -201,6 +205,7 @@ class RxPanel(QWidget):
         # saving them to disk.
         self._gallery.image_preview_requested.connect(self._show_gallery_image)
         self._gallery.log_qso_requested.connect(self.log_qso_requested)
+        self._gallery.deep_decode_requested.connect(self.deep_decode_requested)
         layout.addWidget(self._gallery)
 
     # === public API used by MainWindow ===
@@ -345,6 +350,24 @@ class RxPanel(QWidget):
     def latest_image_key(self) -> int:
         """The gallery key of the image ``show_image_complete`` added last."""
         return self._gallery.last_key
+
+    def set_recording(self, key: int, audio: object, sample_rate: int,
+                      path: Path | str | None = None) -> None:
+        """Associate a live RX recording with a gallery image for Deep Decode.
+
+        Args:
+            key: Gallery image key.
+            audio: Audio samples in the range [-1, 1].
+            sample_rate: Sample rate in Hz.
+            path: Saved audio file, or ``None`` to create a temporary WAV from the samples.
+
+        Raises:
+            OSError: If a temporary recording cannot be removed.
+        """
+        if path is not None:
+            self._gallery.set_recording_file(key, path)
+        else:
+            self._gallery.set_recording(key, audio, sample_rate)
 
     def image_info(self, key: int | None) -> tuple[str | None, str | None, object]:
         """``(station-ID call, call from the text, PictureText)`` for gallery image ``key``."""

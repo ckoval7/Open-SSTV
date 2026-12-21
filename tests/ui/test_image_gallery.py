@@ -305,3 +305,53 @@ def test_clear_drops_in_memory_pil_references(qapp, qtbot) -> None:
     gallery.clear()
     gc.collect()
     assert ref() is None
+
+
+# === Deep Decode: the recording kept with an image ===
+
+
+def test_deep_decode_offered_only_with_a_recording(qapp, qtbot) -> None:
+    import numpy as np
+
+    from open_sstv.ui.image_gallery import DEEP_DECODE
+
+    gallery = ImageGalleryWidget()
+    qtbot.addWidget(gallery)
+    key = gallery.add_image(_make_test_image(), Mode.SCOTTIE_S1)
+    assert gallery.recording(key) is None
+    gallery.set_recording(key, np.sin(np.arange(4800) / 7.0) * 0.5, 48_000)
+    path = gallery.recording(key)
+    assert path is not None and path.endswith(".wav")
+
+    import wave
+    with wave.open(path, "rb") as wf:
+        assert (wf.getframerate(), wf.getnframes(), wf.getsampwidth()) == (48_000, 4800, 2)
+
+    item = gallery.model().item(0)
+    with qtbot.waitSignal(gallery.deep_decode_requested, timeout=1000) as blocker:
+        gallery._dispatch_context_action(item, DEEP_DECODE)
+    assert blocker.args == [path]
+
+
+def test_kept_recordings_go_with_their_images(qapp, qtbot, tmp_path) -> None:
+    from pathlib import Path
+
+    import numpy as np
+
+    from open_sstv.ui import image_gallery
+
+    gallery = ImageGalleryWidget()
+    qtbot.addWidget(gallery)
+    first = gallery.add_image(_make_test_image(), Mode.SCOTTIE_S1)
+    gallery.set_recording(first, np.zeros(100), 8000)
+    own = Path(gallery.recording(first))
+    saved = tmp_path / "saved.wav"
+    saved.write_bytes(own.read_bytes())
+    second = gallery.add_image(_make_test_image(), Mode.SCOTTIE_S1)
+    gallery.set_recording_file(second, saved)
+    assert gallery.recording(second) == str(saved)
+
+    for _ in range(image_gallery._MAX_IMAGES):  # evict both
+        gallery.add_image(_make_test_image(), Mode.SCOTTIE_S1)
+    assert not own.exists()  # the gallery's own copy is deleted
+    assert saved.exists()  # the user's saved file is not
