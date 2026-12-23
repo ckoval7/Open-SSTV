@@ -150,8 +150,11 @@ def test_burst_lines_are_rebuilt_from_their_neighbours() -> None:
     rows = list(hit)
     live = _live(noisy, mode, grid, 20.0)
     # 6 dB under the stronger smoothing used before; the lighter, texture-
-    # keeping default rebuilds burst lines less (+4.9 dB here).
-    assert _psnr(restored[rows], pic[rows]) > _psnr(live[rows], pic[rows]) + 4.5
+    # keeping default rebuilds burst lines less: 27.5 dB here, 3.6 dB over the
+    # live decode (its narrower lowpass at 20 dB took 1.1 dB off that margin).
+    got = _psnr(restored[rows], pic[rows])
+    assert got > 27.0
+    assert got > _psnr(live[rows], pic[rows]) + 3.2
 
 
 def test_cancel_returns_none() -> None:
