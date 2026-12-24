@@ -201,10 +201,11 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history. &nbsp;|&nbsp;
   re-decode marginal signals later via `open-sstv-decode` or a different
   decoder. Lossy formats are deliberately excluded because compression
   artefacts degrade re-decode quality.
-- **Decode Audio** -- select a WAV or FLAC file on the RX panel to search
-  the whole recording. Each image appears in the gallery with noise
-  reduction applied, including partial images and those without a VIS
-  header. Missing rows are black. If there are no images, you’ll see
+- On the RX panel, choose **Decode Audio** and select a WAV or FLAC file.
+  The gallery shows all images found in the recording, including partial
+  images and those without a VIS header. The app uses the same pixel
+  processing as live reception, without noise reduction. Missing rows
+  are black. If the search finds no images, you’ll see
   “No SSTV image found in file.” You can also drag a
   file from your file manager onto the RX panel.
 

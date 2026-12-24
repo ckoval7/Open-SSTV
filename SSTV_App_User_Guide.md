@@ -266,6 +266,8 @@ The controls include a **Start Capture / Stop Capture** toggle button, a **Clear
 
 To decode a recording, click **Decode Audio** and choose a WAV or FLAC file, or drag one file from your file manager onto the Receive panel. Every image found in the file appears in the gallery. You can do this while capture is running.
 
+The app uses the same pixel processing as live reception. Gallery images have no noise reduction. Text recognition uses a separate, smoother copy.
+
 The **status label** shows the detected mode name, VIS code, and decode progress (for example, "Robot 36 — VIS 8 — 180/240 lines").
 
 At the bottom is the **image gallery** — a horizontal strip of thumbnails showing up to 20 recently decoded images, with the newest on the left. Double-click a thumbnail to save it, or right-click for a context menu with "Save As..." and "Copy to Clipboard" options.
@@ -746,7 +748,7 @@ Open the settings dialog via **File > Settings** (or the menu shortcut). It has 
 | Apply slant correction to final image | Decode the recorded audio again to refine line timing across the entire image. | Off |
 | Per-line incremental decode (all modes) | Decodes each scan line as its sync pulse arrives instead of reprocessing the full audio buffer on every flush. Default since v0.1.24. Uncheck to fall back to the legacy batch decoder. | On |
 | Read text on received images | Reads the text on each received image; see [Text on Received Images](#76-text-on-received-images). | On |
-| Steer line timing in Decode Audio | When **Decode Audio** searches a recording, a small model trained on HF channels moves each line's start to where the picture lines up best. Helps most on multipath. | Off |
+| Steer line timing in Decode Audio | Adjust the start of each line before decoding the pixels. This can help when the signal arrives over multiple paths. | Off |
 
 **TX gain calibration workflow:** Raise Output Gain → click Test Tone → watch your radio's ALC meter → adjust Output Gain up or down → repeat until ALC just barely flickers on peaks. The gain slider remains live while the tone is playing so you can tune without stopping. For typical IC-7300 / USB-audio setups, ~10–15% is the sweet spot. Test Tone doesn't require a rig connection — VOX/manual-PTT operators can use it too; watch the radio's own ALC meter and key it however you normally key transmissions (rigctld/serial PTT, or your radio's VOX detecting the tone).
 
@@ -1098,7 +1100,7 @@ open-sstv-decode recording.wav -o out.png --deep
 - Supply a WAV or FLAC file. The decoder mixes multiple channels to mono. FLAC requires `soundfile`.
 - Use `-o` or `--output` to set the filename. The extension sets the image format. If you omit it, the decoder saves a PNG in the `Open-SSTV` folder under your Pictures directory.
 - Use `--deep` to save up to 16 images, including partial images and those without a VIS header. Missing rows are black. With `-o out.png`, you get `out.png` for a single image or `out_1.png`, `out_2.png`, and so on in time order for multiple images.
-- Both `--deep` and Decode Audio in the app apply noise reduction to every image by default. Use `--deep --no-denoise` to turn it off and decode pixels as in live reception. Noise reduction is tuned to keep colour, texture and sharp edges rather than to remove the most noise, so some grain is left on purpose. In Martin and Scottie modes it also fixes a colour channel that is slightly out of alignment, and rebuilds one colour of a line that a static crash ruined.
+- With `--deep`, noise reduction is on by default. It preserves fine detail and leaves some grain. In Martin and Scottie modes, it can also align colour channels and reconstruct a colour scan damaged by static. Use `--deep --no-denoise` to match the pixel processing in **Decode Audio** and live reception.
 - Use `-q` or `--quiet` to suppress success messages.
 
 With `--deep`, each message lists the mode, the source (VIS or line sync), and the time of the first decoded sync pulse in seconds. A full image is marked `complete`. For a partial image, `lines 0–22 of 240` means the first 22 lines. Counting starts at zero and excludes the end index.

@@ -353,7 +353,7 @@ def test_decode_audio_sends_each_images_station_ids(qapp, monkeypatch: pytest.Mo
     monkeypatch.setattr("open_sstv.ui.offline_workers.load_audio_file",
                         lambda p: (np.ones(8000), 8000))
     monkeypatch.setattr("open_sstv.ui.offline_workers.deep_search",
-                        lambda x, fs, steer=False, audio_planes=False:
+                        lambda x, fs, steer=False, **options:
                         calls.append(steer) or [img, img])
     worker = OfflineDecodeWorker("x.wav", steer=True)
     order: list = []

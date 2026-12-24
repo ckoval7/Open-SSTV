@@ -25,7 +25,7 @@ from open_sstv.core.decoder import _PIXEL_DECODERS, _sanitize_audio
 from open_sstv.core.demod import baseband_frequency, demod_bandwidth_for_snr
 from open_sstv.core.dsp_utils import sstv_bandpass as _bandpass
 from open_sstv.core.modes import MODE_TABLE, Mode, ModeSpec, mode_from_vis
-from open_sstv.core.restore import ScanReads, restore_image, smooth_picture
+from open_sstv.core.restore import ScanReads, read_scans, restore_image, smooth_picture
 from open_sstv.core.station_id import StationId, find_station_ids
 from open_sstv.core.sync import line0_sync_hint
 from open_sstv.core.sync_detect import MIN_LINES, detect_line_sync
@@ -153,11 +153,11 @@ def deep_search(
     step and keep any results. With ``denoise`` (the default), each image
     is decoded with ``restore.restore_image``; without it, with the live
     decoder's pixel path. ``steer`` lets LineNet move line starts before
-    denoising (``restore_image``). With ``station_ids`` (the default),
+    the pixels are read. With ``station_ids`` (the default),
     the FSK and CW IDs after each image are read into
     ``DeepImage.station_ids``, and their audio is not searched for
-    images. With ``audio_planes`` (and ``denoise``), each image keeps the
-    audio behind its pixels in ``DeepImage.audio``, for TextNet. Return an
+    images. With ``audio_planes``, each image keeps the audio behind its
+    pixels and a smoother copy of itself, for TextNet. Return an
     empty list for empty or multidimensional input,
     rates below 1000 Hz, or no detections.
     """
@@ -369,14 +369,22 @@ def _render(
     indices for successive lines of ``spec`` from zero-based ``first_row``.
     ``offset_hz`` is the tuning offset in Hz and ``snr_db`` the SNR in a
     2500 Hz bandwidth in dB. ``denoise`` selects ``restore_image`` over
-    the live decoder's pixel path; ``steer`` is passed to it. Return the
-    frame and, with ``planes`` and ``denoise``, its audio planes
+    the live decoder's pixel path; ``steer`` lets LineNet move the line
+    starts for either. Return the frame and, with ``planes``, its audio planes
     (``ml.audio_planes``) and its smoother copy for TextNet on the frame's
     grid, else ``None`` for both.
     Return ``None`` if decoding fails, is cancelled, or the mode has no
     pixel decoder.
     """
     rows = spec.display_height // spec.height
+    top = first_row * rows
+
+    def framed(rgb: NDArray) -> NDArray[np.uint8]:
+        frame = np.zeros((spec.display_height, spec.width, 3), dtype=np.uint8)
+        frame[top : top + rgb.shape[0]] = rgb[: frame.shape[0] - top]
+        return frame
+
+    got: ScanReads | None = None
     if denoise:
         reads: list[ScanReads] = []
         pixels = restore_image(
@@ -385,41 +393,40 @@ def _render(
         )
         if pixels is None:
             return None
-        top = first_row * rows
+        got = reads[0]
+        image = framed(pixels)
+    else:
+        decoder = _PIXEL_DECODERS.get(spec.name)
+        if decoder is None:
+            return None
+        if planes or steer:
+            got = read_scans(audio, fs, spec, starts, offset_hz, snr_db, steer=steer)
+        if steer and got is not None:
+            starts = [int(round(s)) for s in got.starts]
+        inst = baseband_frequency(
+            audio,
+            fs,
+            bandwidth_hz=demod_bandwidth_for_snr(snr_db, spec),
+            offset_hz=offset_hz,
+        )
+        full = [_NO_LINE] * spec.height
+        full[first_row : first_row + len(starts)] = starts
+        decoded = decoder(inst, fs, spec, full)
+        if decoded is None:
+            return None
+        image = np.array(decoded)
+        image[:top] = 0
+        image[top + len(starts) * rows :] = 0
 
-        def framed(rgb: NDArray) -> NDArray[np.uint8]:
-            frame = np.zeros((spec.display_height, spec.width, 3), dtype=np.uint8)
-            frame[top : top + rgb.shape[0]] = rgb[: frame.shape[0] - top]
-            return frame
+    if not planes or got is None:
+        return Image.fromarray(image), None, None
+    from open_sstv.ml.audio_planes import audio_planes
 
-        found = text_rgb = None
-        if planes and reads:
-            from open_sstv.ml.audio_planes import audio_planes
-
-            found = audio_planes(audio, fs, spec, reads[0]).shifted(spec.display_height, top)
-            smooth = smooth_picture(reads[0], spec, cancel=cancelled)
-            if smooth is None:
-                return None
-            text_rgb = framed(smooth)
-        return Image.fromarray(framed(pixels)), found, text_rgb
-    decoder = _PIXEL_DECODERS.get(spec.name)
-    if decoder is None:
+    found = audio_planes(audio, fs, spec, got).shifted(spec.display_height, top)
+    smooth = smooth_picture(got, spec, cancel=cancelled)
+    if smooth is None:
         return None
-    inst = baseband_frequency(
-        audio,
-        fs,
-        bandwidth_hz=demod_bandwidth_for_snr(snr_db, spec),
-        offset_hz=offset_hz,
-    )
-    full = [_NO_LINE] * spec.height
-    full[first_row : first_row + len(starts)] = starts
-    image = decoder(inst, fs, spec, full)
-    if image is None:
-        return None
-    rgb = np.array(image)
-    rgb[: first_row * rows] = 0
-    rgb[(first_row + len(starts)) * rows :] = 0
-    return Image.fromarray(rgb), None, None
+    return Image.fromarray(image), found, framed(smooth)
 
 
 def _vis_lines(

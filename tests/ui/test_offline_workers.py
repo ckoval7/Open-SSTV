@@ -254,3 +254,17 @@ def test_encode_from_image_unwritable_path_emits_error(
     assert len(log["encode_complete"]) == 0
     assert len(log["error"]) == 1
     assert "Could not write WAV" in log["error"][0][0]
+
+
+def test_decode_audio_draws_pictures_like_live_reception(monkeypatch) -> None:
+    """The clean-up blurs pictures, so the app asks for the live decoder's pixels."""
+    import numpy as np
+
+    from open_sstv.ui import offline_workers
+
+    asked = {}
+    monkeypatch.setattr(offline_workers, "load_audio_file", lambda path: (np.zeros(8000), 8000))
+    monkeypatch.setattr(offline_workers, "deep_search",
+                        lambda samples, fs, **kw: asked.update(kw) or [])
+    offline_workers.OfflineDecodeWorker(steer=True).decode("x.wav")
+    assert asked["denoise"] is False and asked["steer"] is True

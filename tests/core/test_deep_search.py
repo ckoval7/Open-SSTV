@@ -194,3 +194,29 @@ def test_station_ids_after_an_image() -> None:
     assert img.end_s == pytest.approx(2 + pcm.size / FS, abs=0.1)
     assert [(s.kind, s.call) for s in img.station_ids] == [("fsk", "K3ABC"), ("cw", "K3ABC")]
     assert deep_search(_noisy(x, 10.0), FS, station_ids=False)[0].station_ids == ()
+
+
+def test_live_style_images_still_carry_the_text_readers_copy() -> None:
+    """``denoise=False`` changes the picture shown, not what TextNet reads."""
+    pcm, _ = _audio(Mode.MARTIN_M2)
+    audio = _noisy(np.concatenate((_gap(2), pcm, _gap(2))), 6.0)
+    (plain,) = deep_search(audio, FS, denoise=False)
+    (live,) = deep_search(audio, FS, denoise=False, audio_planes=True)
+    (cleaned,) = deep_search(audio, FS, audio_planes=True)
+    assert np.array_equal(np.asarray(live.image), np.asarray(plain.image))
+    assert live.audio is not None and live.text_rgb is not None
+    assert np.array_equal(live.text_rgb, cleaned.text_rgb)
+    assert plain.text_rgb is None
+
+
+def test_steering_moves_the_lines_of_live_style_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    from open_sstv.core import restore  # noqa: PLC0415
+
+    pcm, _ = _audio(Mode.MARTIN_M2)
+    audio = np.concatenate((_gap(2), pcm, _gap(2)))
+    pixel = MODE_TABLE[Mode.MARTIN_M2].line_time_ms / 1000.0 * FS / 990.0
+    monkeypatch.setattr(restore, "_steer_starts",
+                        lambda audio, fs, spec, starts, *rest: starts + 40 * pixel)
+    (plain,) = deep_search(audio, FS, denoise=False)
+    (moved,) = deep_search(audio, FS, denoise=False, steer=True)
+    assert np.abs(np.asarray(moved.image, float) - np.asarray(plain.image, float)).mean() > 2.0

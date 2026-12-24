@@ -14,23 +14,21 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Drag and drop audio files.** Drop a WAV or FLAC file anywhere on the
   RX panel to decode it, the same as choosing it with Decode Audio.
   Drop one file at a time.
-- **Decode every image in a recording.** Choose Decode Audio on the RX
-  panel to add the images from a WAV or FLAC file to the gallery. Run
-  `open-sstv-decode in.wav -o out.png --deep` to save them as files.
+- **Decode every image in a recording.** On the RX panel, choose
+  **Decode Audio** to add images from a WAV or FLAC file to the gallery.
+  The app uses the same pixel processing as live reception.
+  To save the images, run `open-sstv-decode in.wav -o out.png --deep`.
   Both searches include partial images and images without a VIS header.
   In tests without headers, deep search recovered images at about 3 dB
   lower SNR in a 2500 Hz bandwidth. It identified all 22 modes and
   recovered at least 90 % of the lines in each of 88 trials at 0 and
   −6 dB. On air, it separated a 22-line false start from a full image
   and decoded two overlapping transmissions.
-- **Decode Audio** and `open-sstv-decode --deep` now
-  apply noise reduction to every image by default. It keeps a little
-  grain so that thin strokes, such as coloured lettering in Martin M2,
-  stay sharp and separate. In Martin and Scottie modes it also realigns a
-  colour channel that is off by a fraction of a pixel or more, and
-  rebuilds a single colour of a line that a static crash ruined. Text
-  recognition uses a smoother copy. Use `--deep --no-denoise` to decode
-  pixels as in live reception. Live reception is unchanged.
+- `open-sstv-decode --deep` reduces noise by default. Some grain remains
+  to preserve fine detail, such as thin coloured letters in Martin M2.
+  In Martin and Scottie modes, noise reduction can also align colour
+  channels and reconstruct a colour scan damaged by static.
+  Use `--deep --no-denoise` for the same pixel processing as live reception.
 - **Automatic frequency correction (AFC) for SSB.** Signals up to about
   ±170 Hz off frequency decode as well as signals tuned exactly. Without
   AFC, even a 60 Hz error in either direction affects color and brightness.
@@ -80,9 +78,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Click a callsign on the preview,
   or in the list under it, to put it in ToCall. A station ID confirms only
   its own callsign, not the rest of a line read without confidence.
-  After live reception, Open-SSTV decodes the recording again in the
-  background with the **Decode Audio** clean-up. It reads the cleaned
-  picture and audio and outlines the text on the original preview.
+  For live images and recordings, text recognition uses a separate,
+  smoother copy and the audio. After live reception, the app creates
+  this copy in the background and outlines text on the original preview.
   The text may take a few extra seconds to appear.
   Check the callsign before saving. To turn off text recognition, clear
   **Read text on received images** (Settings → Audio → Receive).
@@ -149,10 +147,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `--deep` now put the lines right after the jump in the right place,
   instead of leaving several of them torn. In simulated transmissions
   with dropouts, images improved by about 1.7 dB PSNR.
-- **Static crashes clean up better in Decode Audio.** Noise reduction
-  now recognizes a line that doesn't match the lines above and below it,
-  such as one hit by a static crash, and rebuilds it more from its
-  neighbours. Images improved by about 0.2–0.3 dB PSNR, in simulated HF
+- When a line differs from both adjacent lines after a burst of static,
+  `open-sstv-decode --deep` gives the adjacent lines more weight during
+  noise reduction. PSNR improved by about 0.2–0.3 dB in simulated HF
   conditions and in 12 of 12 on-air recordings.
 - **Tuning and SNR when joining an image.** At −3 to −9 dB SNR in a
   2500 Hz bandwidth, sync start overestimated the tuning offset by
