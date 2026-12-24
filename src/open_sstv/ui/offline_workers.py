@@ -161,9 +161,9 @@ class OfflineDecodeWorker(QObject):
             return
         for result in found:
             if result.audio is not None:
-                from open_sstv.ml.text_reading import AUDIO_INFO_KEY  # noqa: PLC0415
+                from open_sstv.ml.text_reading import attach_reading  # noqa: PLC0415
 
-                result.image.info[AUDIO_INFO_KEY] = result.audio
+                attach_reading(result)
             self.image_complete.emit(result.image, result.mode, result.vis_code)
             if result.station_ids:
                 self.station_ids.emit(list(result.station_ids))

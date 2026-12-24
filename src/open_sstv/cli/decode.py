@@ -263,10 +263,9 @@ def _main_deep(args: argparse.Namespace, samples: np.ndarray, fs: int) -> int:
             for sid in img.station_ids:
                 print(f"sstv-app-decode: station ID after {path.name}: {_describe_id(sid)}")
         if args.read_text:
-            if img.audio is not None:
-                from open_sstv.ml.text_reading import AUDIO_INFO_KEY  # noqa: PLC0415
+            from open_sstv.ml.text_reading import attach_reading  # noqa: PLC0415
 
-                img.image.info[AUDIO_INFO_KEY] = img.audio
+            attach_reading(img)
             _print_text(img.image, path, img.station_ids)
     return 0
 

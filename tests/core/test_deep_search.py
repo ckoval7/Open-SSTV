@@ -171,12 +171,16 @@ def test_denoise_brings_a_weak_image_closer_to_the_picture() -> None:
     pcm, _ = _audio(Mode.MARTIN_M2)
     audio = _noisy(np.concatenate((_gap(2), pcm, _gap(2))), 3.0)
     clean = np.asarray(_picture(Mode.MARTIN_M2), dtype=float)
-    errors = []
-    for denoise in (True, False):
-        found = deep_search(audio, FS, denoise=denoise)
-        assert len(found) == 1 and found[0].complete
-        errors.append(np.mean(np.abs(np.asarray(found[0].image, dtype=float) - clean)))
-    assert errors[0] < 0.7 * errors[1]
+
+    def error(rgb: object) -> float:
+        return float(np.mean(np.abs(np.asarray(rgb, dtype=float) - clean)))
+
+    (shown,) = deep_search(audio, FS, audio_planes=True)
+    (live,) = deep_search(audio, FS, denoise=False)
+    assert shown.complete and live.complete
+    # The picture shown keeps grain for sharpness; the text reader's copy doesn't.
+    assert error(shown.text_rgb) < 0.7 * error(live.image)
+    assert error(shown.image) < error(live.image)
 
 
 def test_station_ids_after_an_image() -> None:

@@ -40,7 +40,8 @@ def _decode(wav: str) -> list[dict]:
         x, fs = read_wav(wav)
         for i, r in enumerate(deep_search(x, fs, denoise=True, steer=True, audio_planes=True)):
             name = f"{Path(wav).stem}__{i}"
-            Image.fromarray(np.asarray(r.image)[..., :3]).save(DECODED / f"{name}.png")
+            rgb = r.image if r.text_rgb is None else r.text_rgb  # what TextNet reads
+            Image.fromarray(np.asarray(rgb)[..., :3]).save(DECODED / f"{name}.png")
             if r.audio is not None:
                 np.savez_compressed(DECODED / f"{name}.aud.npz", **r.audio.to_bytes())
             rows.append({"id": name, "wav": Path(wav).name, "mode": str(getattr(r.mode, "value", r.mode)),

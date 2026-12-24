@@ -126,3 +126,20 @@ def test_character_confidence_is_high_on_clean_text() -> None:
     r = textnet.read_text(rgb, (det, rec))[0]
     assert len(r.chars) == len(r.text)
     assert sum(p >= textnet.SURE_CHAR for p in r.chars) >= len(r.text) - 1
+
+
+def test_a_decoded_image_is_read_from_its_smoother_copy(monkeypatch) -> None:
+    from open_sstv.core.deep_search import DeepImage
+    from open_sstv.core.modes import Mode
+    from open_sstv.ml import text_reading, textnet
+
+    shown, smooth = np.zeros((8, 8, 3), np.uint8), np.ones((8, 8, 3), np.uint8)
+    planes, seen = object(), []
+    result = DeepImage(Image.fromarray(shown), Mode.MARTIN_M1, 44, "vis", 0.0, 0, 256, 0.0, 20.0,
+                       9.0, audio=planes, text_rgb=smooth)
+    text_reading.attach_reading(result)
+    monkeypatch.setattr(textnet, "load_weights", lambda: (None, ()))
+    monkeypatch.setattr(text_reading, "read_text",
+                        lambda rgb, w, audio=None, **kw: seen.append((rgb, audio)) or [])
+    text_reading.read_picture_text(result.image, [])
+    assert seen[0][0] is smooth and seen[0][1] is planes

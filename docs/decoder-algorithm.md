@@ -285,67 +285,75 @@ sync line spans two display rows in PD modes.
 
 ### Image restoration
 
-Deep search applies noise reduction to each image by default, after
-determining the line positions and image boundaries. Use
-``--deep --no-denoise`` to keep the same search and use the live
-decoder’s pixel processing. Live reception is unchanged.
+Deep search reduces noise by default. In **Decode Audio**, **Deep Decode**,
+and `open-sstv-decode --deep`, you’ll see more grain and clearer gaps
+between thin coloured strokes. The difference is particularly visible
+in red lettering on black in Martin M2. Use ``--deep --no-denoise`` to
+run the same search with live pixel processing. Live reception is unchanged.
 
-1. Estimate SNR from the sync pulses across the image. The VIS header
-   can differ from the image by 10 dB. Use the header SNR if the pulses
-   cannot be measured and a header is available.
-2. Demodulate with the live decoder's lowpass cutoff (740 Hz for
-   Martin M1 at 15 dB SNR). A wider passband keeps sharper edges, but the
-   extra noise it admits needs smoothing strong enough to flatten
-   texture. Edges are sharpened after smoothing instead (step 6).
-3. Estimate each pixel's local SNR by adding
-   `10 log10(pixel power / mean image power)` to the image SNR in dB.
-   At 12 dB or below, average the frequency over the full pixel. Sum
-   the complex phase steps before taking the angle to weight each sample
-   by signal power. FM clicks occur when noise cancels the signal, so
-   they contribute little to the average. At 20 dB or above, take the
-   median frequency over the middle 60 % of the pixel. Between these
-   limits, increase the median's weight linearly from 0 to 1.
-   On steady Martin M1 and Scottie S1 signals, the median gave higher
-   PSNR from about 15 dB SNR, with an advantage of over 1 dB at 30 dB.
-   Keep floating-point values up to 64 levels below black or above
-   white. Earlier clipping biases noisy pixels towards mid-grey.
-   LineNet still uses the same median estimates for line steering as
-   in training. The text models' audio planes are unchanged.
-4. For RGB modes, which send each colour of a line as its own scan:
-   if one colour sits a quarter pixel or more off the other two (measured
-   from vertical edges), read that colour again from the audio at the
-   corrected time. If a static crash or fade spoils one colour scan of a
-   line but not the others, rebuild that colour from its nearest good
-   lines.
-5. Apply non-local means to luma and colour differences, with more
-   smoothing on the colour planes. For RGB modes, use an orthonormal
-   transform to separate luma and colour differences. For PD and
-   Robot 36, use Y, Cr, and Cb directly. Estimate relative noise in
-   each row from differences between adjacent pixels along the row.
-   Horizontal edges leave this estimate unchanged. Give similar patches
-   in cleaner rows more weight when static affects a row or a colour
-   scan needs repair. Adjust the noise variance within each row too.
-   Divide the row's median signal power by each pixel's power and
-   limit the ratio to 0.25–8. Average the ratios across the relevant
-   scans, then scale each row to a mean of 1. Multiply the row variance
-   by these factors so that weaker pixels contribute less.
-   To preserve fine texture in luma, give only exact patch matches
-   full similarity.
-6. Sharpen luma along each line with an unsharp mask, only at edges
-   that stand clear of the noise left after smoothing; flat areas and
-   texture are left as they are. Replace isolated colour spots (FM clicks
-   in a colour scan, which no similar patch averages away) with their
-   neighbourhood's median. Scale the colour planes back up towards the
-   colour the noisy image holds, less the noise, so that smoothing does
-   not wash colour out.
-7. Convert to RGB and clip each channel to the black-to-white range.
+1. Measure SNR across the image’s sync pulses. If the measurement fails,
+   use the SNR from the header or sync lock, then fall back to 0 dB.
+2. Demodulate at the live lowpass cutoff for line timing and text
+   recognition. For the displayed image, demodulate again at a higher
+   cutoff. Multiply the live cutoff by 1.6 for pixels up to 0.23 ms
+   (Martin M2) and by 1.25 for pixels of 0.46 ms or longer (Martin M1).
+   Interpolate linearly between those durations and cap the cutoff at
+   1900 Hz. For Robot 36 and PD, use the second pass only for luma.
+3. Add `10 log10(pixel power / mean image power)` to the image SNR in dB
+   to estimate local SNR. At 12 dB or below, sum the complex phase steps
+   over the whole pixel before taking the angle. This gives weak samples
+   less weight during a fade. At 20 dB or above, take the median frequency
+   over the central 60 % of the pixel. Between those thresholds, increase
+   the median’s weight linearly from 0 to 1. Retain floating-point values
+   up to 64 levels outside the black-to-white range to limit bias towards
+   mid-grey.
+4. In RGB modes, estimate colour offsets from vertical edges on the first
+   pass. For offsets of at least a quarter pixel, adjust the scan timing
+   for both passes. If a burst or fade damages one colour scan in a row,
+   reconstruct it from nearby good rows of the same colour.
+5. Smooth luma and colour differences with non-local means. Separate
+   the RGB channels with an orthonormal transform. For Robot 36 and PD,
+   use Y, Cr, and Cb directly. Apply more smoothing to colour than to
+   luma. Estimate row noise from horizontal pixel differences. To reduce
+   the weight of weak pixels, divide the row’s median signal power by
+   each pixel’s power and clamp the ratio to 0.25–8. Average across the
+   relevant scans, normalise each row to a mean of 1, and multiply the
+   row variance by the resulting per-pixel factors.
+6. Apply a horizontal unsharp mask to luma edges above the noise level.
+   Replace isolated colour specks with the local median and compensate
+   for colour loss during smoothing. For the displayed image, add back
+   half the difference between the unsmoothed and smoothed values.
+   Reduce that fraction in rows with above-median noise and at pixels
+   affected by fading. In Robot 36 and PD, add detail back to
+   luma only.
+7. Convert any remaining Y, Cr, and Cb planes to RGB and clip each
+   RGB channel to the black-to-white range.
 
-The gain comes from correlations between nearby pixels, rows, and
-colour channels. With exact line timing and white noise, restoration
-increased peak signal-to-noise ratio (PSNR) relative to the source
-image:
+LineNet still takes median samples from the first pass. When text reading
+requires audio planes, a second smoothing pass with `smooth_picture`
+produces `DeepImage.text_rgb` from the original scans. This matches the
+text models’ training input. On 124 lines recorded on air, recognition
+succeeded on 87 lines with the smoother copy and 77 with the displayed
+image.
 
-| Mode | Input SNR | Live PSNR | Restored PSNR |
+In 54 simulations with fading at 5, 10, and 16 dB SNR, thin coloured
+strokes retained more contrast in the displayed image. A value of 1
+means the contrast matched the source. From the smoother copy to the
+displayed image, contrast rose from 0.17 to 0.31 in Martin M2, 0.32 to
+0.45 in Scottie S2, 0.15 to 0.24 in Robot 36, 0.22 to 0.28 in PD 120,
+0.41 to 0.47 in Martin M1, and 0.40 to 0.43 in Scottie S1.
+
+Grain contributes to pixel error, so peak signal-to-noise ratio (PSNR)
+over the whole image fell by 0.8–1.7 dB compared with the smoother copy.
+On synthetic images at 0 and 15 dB SNR, the unit tests require the
+displayed image to exceed live PSNR by more than 1 dB in Robot 36,
+Martin M1, and PD 50.
+
+The table compares live decoding with the smoother copy under white
+noise with exact line timing. Both PSNR columns use the source image
+as the reference.
+
+| Mode | Input SNR | Live PSNR | Smoother copy PSNR |
 | --- | ---: | ---: | ---: |
 | Martin M1 | 20 dB | 27.7 dB | 32.5 dB |
 | Martin M1 | 10 dB | 20.9 dB | 26.9 dB |
@@ -357,22 +365,22 @@ image:
 | Robot 36 | 10 dB | 16.6 dB | 20.9 dB |
 | Robot 36 | 0 dB | 11.8 dB | 14.6 dB |
 
-PSNR rewards smoothing. Stronger smoothing scores up to 3 dB higher on
-these synthetic images, but it flattens texture, so the default trades
-some PSNR for detail. On noiseless recordings, restoration stays within
-0.5 dB of the live decoder.
+On these synthetic images, stronger smoothing increased PSNR by up to
+3 dB and reduced texture. On noiseless recordings, the smoother copy
+was within 0.5 dB of live PSNR.
 
-With line timing held fixed, adaptive pixel sampling and per-pixel
-noise weighting improved PSNR over median sampling and row weighting
-alone on 97 of 100 simulated HF recordings. Tests covered Martin M1,
-Scottie S1, PD 120, and Robot 36 at 3, 8, and 15 dB SNR with fading,
-multipath, and interference. Mean gains ranged from 0.15 to 0.46 dB
-across mode and SNR combinations. PSNR changed by at most 0.01 dB on
-noiseless recordings. Text reading accuracy was about the same.
+A separate comparison of the smoother copy held line timing fixed.
+Adaptive sampling and per-pixel noise weighting improved PSNR over
+median sampling and row weighting alone in 97 of 100 simulated HF
+recordings. The simulations covered Martin M1, Scottie S1, PD 120, and
+Robot 36 at 3, 8, and 15 dB SNR with fading, multipath, and interference.
+Mean gains by mode and SNR ranged from 0.15 to 0.46 dB. On noiseless
+recordings, PSNR differed by at most 0.01 dB. Text recognition accuracy
+was similar with both sampling methods.
 
-In on-air examples with VIS header SNRs from about −7 to 15 dB,
-text and callsigns were easier to read after restoration. Below
-about −8 dB, images looked smoother but still had blotches.
+In on-air recordings, the smoother copy improved the legibility of
+text and callsigns at VIS header SNRs of about −7 to 15 dB. Blotches
+remained visible below about −8 dB.
 
 ### Measurements
 

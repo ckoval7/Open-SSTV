@@ -25,7 +25,7 @@ from open_sstv.core.decoder import _PIXEL_DECODERS, _sanitize_audio
 from open_sstv.core.demod import baseband_frequency, demod_bandwidth_for_snr
 from open_sstv.core.dsp_utils import sstv_bandpass as _bandpass
 from open_sstv.core.modes import MODE_TABLE, Mode, ModeSpec, mode_from_vis
-from open_sstv.core.restore import ScanReads, restore_image
+from open_sstv.core.restore import ScanReads, restore_image, smooth_picture
 from open_sstv.core.station_id import StationId, find_station_ids
 from open_sstv.core.sync import line0_sync_hint
 from open_sstv.core.sync_detect import MIN_LINES, detect_line_sync
@@ -102,7 +102,8 @@ class DeepImage:
     ``end_s`` is where the last decoded line ends, and ``station_ids`` the
     FSK and CW IDs read after the image (``core.station_id``). ``audio``
     holds the audio behind each pixel (``ml.audio_planes``) on the frame's
-    grid, when ``deep_search`` was asked for it.
+    grid, when ``deep_search`` was asked for it, and ``text_rgb`` the smoother
+    copy of the image that TextNet reads better than ``image``.
     """
 
     image: Image.Image
@@ -118,6 +119,7 @@ class DeepImage:
     end_s: float = float("nan")
     station_ids: tuple[StationId, ...] = ()
     audio: AudioPlanes | None = None
+    text_rgb: NDArray[np.uint8] | None = None
 
     @property
     def complete(self) -> bool:
@@ -360,7 +362,7 @@ def _render(
     cancelled: Callable[[], bool],
     steer: bool = False,
     planes: bool = False,
-) -> tuple[Image.Image, AudioPlanes | None] | None:
+) -> tuple[Image.Image, AudioPlanes | None, NDArray[np.uint8] | None] | None:
     """Return a full frame with black rows outside the decoded interval.
 
     ``audio`` contains mono samples at ``fs`` Hz. ``starts`` gives sample
@@ -369,7 +371,8 @@ def _render(
     2500 Hz bandwidth in dB. ``denoise`` selects ``restore_image`` over
     the live decoder's pixel path; ``steer`` is passed to it. Return the
     frame and, with ``planes`` and ``denoise``, its audio planes
-    (``ml.audio_planes``) on the frame's grid, else ``None`` for them.
+    (``ml.audio_planes``) and its smoother copy for TextNet on the frame's
+    grid, else ``None`` for both.
     Return ``None`` if decoding fails, is cancelled, or the mode has no
     pixel decoder.
     """
@@ -382,15 +385,23 @@ def _render(
         )
         if pixels is None:
             return None
-        frame = np.zeros((spec.display_height, spec.width, 3), dtype=np.uint8)
         top = first_row * rows
-        frame[top : top + pixels.shape[0]] = pixels[: frame.shape[0] - top]
-        found = None
+
+        def framed(rgb: NDArray) -> NDArray[np.uint8]:
+            frame = np.zeros((spec.display_height, spec.width, 3), dtype=np.uint8)
+            frame[top : top + rgb.shape[0]] = rgb[: frame.shape[0] - top]
+            return frame
+
+        found = text_rgb = None
         if planes and reads:
             from open_sstv.ml.audio_planes import audio_planes
 
             found = audio_planes(audio, fs, spec, reads[0]).shifted(spec.display_height, top)
-        return Image.fromarray(frame), found
+            smooth = smooth_picture(reads[0], spec, cancel=cancelled)
+            if smooth is None:
+                return None
+            text_rgb = framed(smooth)
+        return Image.fromarray(framed(pixels)), found, text_rgb
     decoder = _PIXEL_DECODERS.get(spec.name)
     if decoder is None:
         return None
@@ -408,7 +419,7 @@ def _render(
     rgb = np.array(image)
     rgb[: first_row * rows] = 0
     rgb[(first_row + len(starts)) * rows :] = 0
-    return Image.fromarray(rgb), None
+    return Image.fromarray(rgb), None, None
 
 
 def _vis_lines(
@@ -489,7 +500,7 @@ def _from_vis(
     )
     if got is None:
         return None
-    image, aud = got
+    image, aud, text_rgb = got
     _log.info(
         "deep search: %s from VIS at %.1f s, %d/%d lines (sync z=%.0f)",
         vis.mode.value, vis.end / fs, len(starts), spec.height, ext[2],
@@ -506,6 +517,7 @@ def _from_vis(
         snr_db=vis.snr_db,
         sync_z=ext[2],
         audio=aud,
+        text_rgb=text_rgb,
     )
     return found, (vis.end - int(_VIS_S * fs), lo + int(starts[-1] + line))
 
@@ -591,7 +603,7 @@ def _from_sync(
     )
     if got is None:
         return None
-    image, aud = got
+    image, aud, text_rgb = got
     _log.info(
         "deep search: %s from line sync at %.1f s, rows %d–%d of %d "
         "(fold z=%.0f, sync z=%.0f, %+.0f Hz)",
@@ -610,6 +622,7 @@ def _from_sync(
         snr_db=lock.snr_db,
         sync_z=sync_z,
         audio=aud,
+        text_rgb=text_rgb,
     )
     return found, (seg_lo + int(positions[a] - period), seg_lo + int(positions[b - 1] + period))
 

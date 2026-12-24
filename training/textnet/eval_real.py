@@ -51,7 +51,8 @@ def _decode(args: tuple[str, str, bool, bool]) -> str:
     imgs = deep_search(x, fs, denoise=True, steer=steer, audio_planes=audio)
     if imgs:
         best = max(imgs, key=lambda r: (r.complete, r.lines))
-        Image.fromarray(np.asarray(best.image)[..., :3]).save(out)
+        rgb = best.image if best.text_rgb is None else best.text_rgb
+        Image.fromarray(np.asarray(rgb)[..., :3]).save(out)
         if audio and best.audio is not None:
             np.savez_compressed(_aud_path(out), **best.audio.to_bytes())
     return out

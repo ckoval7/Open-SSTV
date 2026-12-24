@@ -229,7 +229,7 @@ def restored_copy(audio: NDArray, fs: int, mode: object, image: object) -> Resto
     starts = _line_grid(spec, f, fs, vis.end, vis.offset_hz, refine=True)
     reads: list = []
     rgb = restore_image(x, fs, spec, list(starts), vis.offset_hz, vis.snr_db,
-                        steer=True, reads=reads)
+                        steer=True, reads=reads, sharp=False)
     if rgb is None or not reads:
         return None
     live = np.asarray(image.convert("L"), dtype=np.float64)  # type: ignore[attr-defined]

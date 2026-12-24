@@ -16,12 +16,16 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from open_sstv.core import callsign
 from open_sstv.core.station_id import StationId, callsigns
 from open_sstv.ml.textnet import TextRead, read_text
+
+if TYPE_CHECKING:
+    from open_sstv.core.deep_search import DeepImage
 
 _log = logging.getLogger(__name__)
 
@@ -90,6 +94,20 @@ class PictureText:
         """The shown lines, unsure characters as "?", joined with `` · ``
         (empty when there are none)."""
         return " · ".join(r.marked for r in self.shown)
+
+
+def attach_reading(result: DeepImage) -> None:
+    """Give a ``deep_search`` image what ``read_picture_text`` reads it from.
+
+    That is its audio planes and its smoother copy, when it has them.
+    """
+    from open_sstv.ml.audio_planes import RestoredCopy  # noqa: PLC0415
+
+    if result.audio is None:
+        return
+    result.image.info[AUDIO_INFO_KEY] = result.audio
+    if result.text_rgb is not None:
+        result.image.info[RESTORED_INFO_KEY] = RestoredCopy(result.text_rgb, result.audio, 0, 0)
 
 
 def read_picture_text(image: object,
@@ -198,4 +216,4 @@ def _moved(read: TextRead, dy: int, dx: int, width: int, height: int) -> TextRea
 
 
 __all__ = ["AUDIO_INFO_KEY", "LIVE_MARGIN", "RECORDING_INFO_KEY", "RESTORED_INFO_KEY",
-           "PictureText", "read_partial_text", "read_picture_text"]
+           "PictureText", "attach_reading", "read_partial_text", "read_picture_text"]

@@ -89,7 +89,8 @@ def _fast(x: np.ndarray, fs: int, mode: str, audio: list | None = None) -> np.nd
     spec = MODE_TABLE[Mode(mode)]
     starts = _line_grid(spec, f, fs, vis.end, vis.offset_hz, refine=True)
     reads: list = []
-    img = restore_image(x, fs, spec, list(starts), vis.offset_hz, vis.snr_db, steer=True, reads=reads)
+    img = restore_image(x, fs, spec, list(starts), vis.offset_hz, vis.snr_db, steer=True, reads=reads,
+                        sharp=False)
     if img is not None and audio is not None and reads:
         from open_sstv.ml.audio_planes import audio_planes
 
