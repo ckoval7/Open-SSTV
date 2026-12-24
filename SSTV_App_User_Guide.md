@@ -364,8 +364,10 @@ callsign.
 
 Click a callsign on the preview or in the list below it to copy it to
 **ToCall** in the QSO panel. Open-SSTV reads callsigns, reports, and
-names on each received image. It shows the text above each outline on
-the preview and lists it below the preview after any station ID.
+names on each received image. Each label appears above its outline if
+space permits, otherwise below it or on either side. Labels never overlap,
+so the preview omits any label that won't fit. The list below the preview
+includes every line after any station ID, even lines without labels.
 The outlines and labels don't appear on saved images.
 
 You can also click callsigns printed down the edge of a picture. For

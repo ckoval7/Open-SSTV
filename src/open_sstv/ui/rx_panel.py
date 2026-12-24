@@ -45,7 +45,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -608,8 +608,50 @@ def _call_in(text: str, frac: float) -> str | None:
     return min(found)[1] if found else None
 
 
+def _place_tags(
+    boxes: list[QRect], sizes: list[QSize], area: QSize, gap: int = 1
+) -> list[QRect | None]:
+    """A place for each box's label such that no two labels overlap.
+
+    Each label touches its own box and stays inside ``area`` where it fits.
+    Of the free places, the one covering the least of any box wins; ties go
+    to above, below, right, then left. ``None`` when every place is taken.
+    """
+    placed: list[QRect] = []
+    out: list[QRect | None] = []
+    for box, size in zip(boxes, sizes, strict=True):
+        w, h = size.width(), size.height()
+        x0, y0 = box.x(), box.y()
+        x1, y1 = x0 + box.width(), y0 + box.height()
+        spots = [(x0, y0 - h), (x0, y1), (x1, y0), (x0 - w, y0)]
+        step = max(1, h // 2)
+        spots += [(x, y) for x in range(x0 - w, x1 + 1, step) for y in (y0 - h, y1)]
+        spots += [(x, y) for y in range(y0 - h, y1 + 1, step) for x in (x1, x0 - w, x0)]
+        best: QRect | None = None
+        least = 0
+        for x, y in spots:
+            tag = QRect(
+                max(0, min(x, area.width() - w)), max(0, min(y, area.height() - h)), w, h
+            )
+            if any(tag.adjusted(-gap, -gap, gap, gap).intersects(t) for t in placed):
+                continue
+            hidden = 0
+            for b in boxes:
+                part = tag.intersected(b)
+                if not part.isEmpty():
+                    hidden += part.width() * part.height()
+            if best is None or hidden < least:
+                best, least = tag, hidden
+            if least == 0:
+                break
+        if best is not None:
+            placed.append(best)
+        out.append(best)
+    return out
+
+
 def _outline_text(pixmap: QPixmap, source_width: int, reads: object) -> None:
-    """Outline each text line read on the preview, with its reading above it.
+    """Outline each text line read on the preview, with its reading beside it.
 
     ``pixmap`` is the scaled preview (device pixels); the reads' boxes are
     in the source image's pixels, ``source_width`` wide. Drawn on the
@@ -628,19 +670,29 @@ def _outline_text(pixmap: QPixmap, source_width: int, reads: object) -> None:
         painter.setFont(font)
         metrics = painter.fontMetrics()
         sure, unsure = QColor(80, 220, 120), QColor(240, 180, 60)
+        pad = round(3 * dpr)
+        tag_h = metrics.height() + round(2 * dpr)
+        lines = []
         for r in reads:  # type: ignore[attr-defined]
             label = getattr(r, "marked", r.text)
+            x0, y0, x1, y1 = (round(v * k) for v in r.box)
             # Amber for a line with characters the reader was unsure of.
-            colour = unsure if "?" in label else sure
-            x0, y0, x1, y1 = (v * k for v in r.box)
+            lines.append((label, unsure if "?" in label else sure, QRect(x0, y0, x1 - x0, y1 - y0)))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for _, colour, box in lines:
             painter.setPen(QPen(colour, max(1.0, 1.5 * dpr)))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(round(x0), round(y0), round(x1 - x0), round(y1 - y0))
-            tag_w = metrics.horizontalAdvance(label) + round(6 * dpr)
-            tag_h = metrics.height() + round(2 * dpr)
-            ty = round(y0) - tag_h if y0 >= tag_h else round(y1)
-            painter.fillRect(round(x0), ty, tag_w, tag_h, QColor(0, 0, 0, 170))
+            painter.drawRect(box)
+        tags = _place_tags(
+            [box for *_, box in lines],
+            [QSize(metrics.horizontalAdvance(label) + 2 * pad, tag_h) for label, *_ in lines],
+            pixmap.size(),
+            gap=max(1, round(dpr)),
+        )
+        for (label, colour, _), tag in zip(lines, tags, strict=True):
+            if tag is None:
+                continue
+            painter.fillRect(tag, QColor(0, 0, 0, 170))
             painter.setPen(colour)
-            painter.drawText(round(x0 + 3 * dpr), ty + metrics.ascent() + round(dpr), label)
+            painter.drawText(tag.x() + pad, tag.y() + metrics.ascent() + round(dpr), label)
     finally:
         painter.end()

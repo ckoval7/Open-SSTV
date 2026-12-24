@@ -431,3 +431,42 @@ def test_live_images_carry_their_recording_to_the_reader(window: MainWindow,
     assert RESTORED_INFO_KEY not in first.info  # only the newest image keeps its copy
     assert AUDIO_INFO_KEY not in first.info
     assert RECORDING_INFO_KEY not in second.info
+
+
+def test_a_label_moves_aside_for_the_one_already_there() -> None:
+    """The top line's label has no room above, so it used to go below, under
+    the next line's label."""
+    from PySide6.QtCore import QRect, QSize  # noqa: PLC0415
+
+    from open_sstv.ui.rx_panel import _place_tags  # noqa: PLC0415
+
+    top, below = QRect(2, 6, 110, 28), QRect(10, 52, 170, 60)
+    a, b = _place_tags([top, below], [QSize(44, 16)] * 2, QSize(320, 256))
+
+    assert a is not None and b is not None
+    assert not a.intersects(b)
+    for tag in (a, b):
+        assert QRect(0, 0, 320, 256).contains(tag)
+        assert not tag.intersects(top) and not tag.intersects(below)
+
+
+def test_labels_never_overlap_however_crowded() -> None:
+    import random  # noqa: PLC0415
+    from itertools import combinations  # noqa: PLC0415
+
+    from PySide6.QtCore import QRect, QSize  # noqa: PLC0415
+
+    from open_sstv.ui.rx_panel import _place_tags  # noqa: PLC0415
+
+    rng = random.Random(1)
+    for _ in range(200):
+        n = rng.randint(1, 14)
+        boxes = [
+            QRect(rng.randint(0, 280), rng.randint(0, 230), rng.randint(8, 200), rng.randint(8, 60))
+            for _ in range(n)
+        ]
+        sizes = [QSize(rng.randint(20, 160), 16) for _ in range(n)]
+        tags = [t for t in _place_tags(boxes, sizes, QSize(320, 256)) if t is not None]
+        assert tags
+        assert not any(a.intersects(b) for a, b in combinations(tags, 2))
+        assert all(QRect(0, 0, 320, 256).contains(t) for t in tags)
