@@ -236,6 +236,37 @@ def baseband_frequency(
     The output matches the length of ``x`` and the sample alignment of
     ``instantaneous_frequency``.
     """
+    steps = baseband_steps(x, fs, bandwidth_hz=bandwidth_hz, offset_hz=offset_hz)
+    if steps.size < 2:
+        return np.zeros(steps.size, dtype=np.float64)
+    return step_frequency(steps, fs)
+
+
+def step_frequency(steps: NDArray, fs: float) -> NDArray[np.float64]:
+    """Convert complex phase ``steps`` or their sums to frequencies in Hz.
+
+    For sample rate ``fs`` in Hz, return one frequency per input value.
+    """
+    return np.asarray(np.angle(steps) * (fs / (2.0 * np.pi)) + SSTV_CENTER_HZ)
+
+
+def baseband_steps(
+    x: NDArray,
+    fs: float,
+    *,
+    bandwidth_hz: float = DEMOD_BW_DEFAULT_HZ,
+    offset_hz: float = 0.0,
+) -> NDArray[np.complex128]:
+    """Return one complex phase step per sample of raw audio ``x``.
+
+    ``fs`` is the sample rate in Hz, ``bandwidth_hz`` the lowpass cutoff in Hz,
+    and ``offset_hz`` the tuning offset in Hz. Each step's magnitude represents
+    signal power. Pass a sum of steps to ``step_frequency`` for a power-weighted
+    frequency average.
+
+    Raise ``ValueError`` if ``x`` is not one-dimensional, ``fs`` is nonpositive,
+    or the cutoff is outside the open interval ``(0, fs / 2)``.
+    """
     if fs <= 0:
         raise ValueError(f"Sample rate must be positive (got {fs})")
     if bandwidth_hz <= 0 or bandwidth_hz >= fs / 2.0:
@@ -246,7 +277,7 @@ def baseband_frequency(
     if arr.ndim != 1:
         raise ValueError(f"baseband_frequency expects a 1-D buffer, got {arr.ndim}-D")
     if arr.size < 2:
-        return np.zeros(arr.size, dtype=np.float64)
+        return np.zeros(arr.size, dtype=np.complex128)
     centre = SSTV_CENTER_HZ + offset_hz
     n = np.arange(arr.size, dtype=np.float64)
     z = arr * np.exp(-2j * np.pi * centre / fs * n)
@@ -254,8 +285,7 @@ def baseband_frequency(
     padlen = min(3 * (2 * len(sos) + 1), arr.size - 1)
     z = signal.sosfiltfilt(sos, z, padlen=padlen)
     step = z[1:] * np.conj(z[:-1])
-    freq = np.angle(step) * (fs / (2.0 * np.pi)) + SSTV_CENTER_HZ
-    return np.concatenate([freq, freq[-1:]])
+    return np.asarray(np.concatenate([step, step[-1:]]))
 
 
 def sample_pixels(
@@ -353,6 +383,8 @@ __all__ = [
     "analytic_signal",
     "baseband_frequency",
     "demod_bandwidth_for_snr",
+    "baseband_steps",
     "instantaneous_frequency",
+    "step_frequency",
     "sample_pixels",
 ]

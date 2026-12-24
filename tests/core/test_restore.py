@@ -343,3 +343,40 @@ def test_denoising_keeps_colour(mode: Mode, monkeypatch: pytest.MonkeyPatch) -> 
     assert kept is not None and washed is not None
     assert np.median(_saturation(kept)[keep]) > np.median(_saturation(washed)[keep]) + 0.01
     assert _psnr(kept, pic) > _psnr(washed, pic) - 0.35
+
+
+@pytest.mark.parametrize("mode", [Mode.MARTIN_M1, Mode.ROBOT_36, Mode.PD_90])
+def test_pixels_in_a_fade_lean_on_their_neighbours(mode: Mode, monkeypatch) -> None:
+    """Weighing each pixel by its signal power helps when fades cut through the lines."""
+    from open_sstv.core import restore  # noqa: PLC0415
+
+    pcm, grid, pic = _signal(mode)
+    t = np.arange(pcm.size) / FS
+    fading = pcm * (0.55 + 0.45 * np.sin(2 * np.pi * 7.3 * t))  # moves along the line row by row
+    x = _noisy(fading, 5.0)
+    rows = slice(0, 96)  # enough of the picture, and quick
+    lines = grid[: 96 // (pic.shape[0] // len(grid))]
+    spec = MODE_TABLE[mode]
+    weighed = restore_image(x, FS, spec, lines, 0.0, 5.0)
+    monkeypatch.setattr(restore, "_TRUST_LIMITS", (1.0, 1.0))
+    even = restore_image(x, FS, spec, lines, 0.0, 5.0)
+    assert weighed is not None and even is not None
+    assert _psnr(weighed, pic[rows]) > _psnr(even, pic[rows]) + 0.1
+
+
+@pytest.mark.parametrize("mode", [Mode.MARTIN_M1, Mode.SCOTTIE_S1])
+def test_strong_pixels_keep_the_median(mode: Mode) -> None:
+    """The power-weighted average blurs strong signals, so only weak pixels use it."""
+    from open_sstv.core import restore  # noqa: PLC0415
+
+    pcm, grid, _ = _signal(mode)
+    spec = MODE_TABLE[mode]
+    _, scans = _layout(spec)  # type: ignore[misc]
+    starts = np.asarray(grid[:16], dtype=np.float64)
+    for snr, same in ((40.0, True), (5.0, False)):
+        _, steps = restore._demodulate_steps(pcm, FS, spec, grid, 0.0, snr)
+        inst = restore.step_frequency(steps, FS)
+        read = restore._read_planes(steps, inst, FS, starts, scans, spec.width, snr)
+        for (plane, _), (o, span) in zip(read, scans, strict=True):
+            median = restore._scan_planes(inst, FS, starts, o, span, spec.width)
+            assert np.allclose(plane, median) == same

@@ -297,10 +297,20 @@ decoder’s pixel processing. Live reception is unchanged.
    Martin M1 at 15 dB SNR). A wider passband keeps sharper edges, but the
    extra noise it admits needs smoothing strong enough to flatten
    texture. Edges are sharpened after smoothing instead (step 6).
-3. For each channel scan, take the median frequency over the middle
-   60 % of each pixel. Keep floating-point values up to 64 levels below
-   black or above white. Clipping to black and white before averaging
-   shifts noisy pixels towards mid-grey.
+3. Estimate each pixel's local SNR by adding
+   `10 log10(pixel power / mean image power)` to the image SNR in dB.
+   At 12 dB or below, average the frequency over the full pixel. Sum
+   the complex phase steps before taking the angle to weight each sample
+   by signal power. FM clicks occur when noise cancels the signal, so
+   they contribute little to the average. At 20 dB or above, take the
+   median frequency over the middle 60 % of the pixel. Between these
+   limits, increase the median's weight linearly from 0 to 1.
+   On steady Martin M1 and Scottie S1 signals, the median gave higher
+   PSNR from about 15 dB SNR, with an advantage of over 1 dB at 30 dB.
+   Keep floating-point values up to 64 levels below black or above
+   white. Earlier clipping biases noisy pixels towards mid-grey.
+   LineNet still uses the same median estimates for line steering as
+   in training. The text models' audio planes are unchanged.
 4. For RGB modes, which send each colour of a line as its own scan:
    if one colour sits a quarter pixel or more off the other two (measured
    from vertical edges), read that colour again from the audio at the
@@ -312,12 +322,15 @@ decoder’s pixel processing. Live reception is unchanged.
    transform to separate luma and colour differences. For PD and
    Robot 36, use Y, Cr, and Cb directly. Estimate relative noise in
    each row from differences between adjacent pixels along the row.
-   Horizontal edges leave this estimate unchanged. For rows affected
-   by static, and rows with a rebuilt colour, give more weight to
-   similar patches in cleaner rows. Luma is smoothed lightly: a patch
-   counts as fully similar only when it matches exactly, so fine texture
-   such as snow, fur or grain is kept. The smoothing that maximises PSNR
-   flattened it to a plastic look and washed out colour.
+   Horizontal edges leave this estimate unchanged. Give similar patches
+   in cleaner rows more weight when static affects a row or a colour
+   scan needs repair. Adjust the noise variance within each row too.
+   Divide the row's median signal power by each pixel's power and
+   limit the ratio to 0.25–8. Average the ratios across the relevant
+   scans, then scale each row to a mean of 1. Multiply the row variance
+   by these factors so that weaker pixels contribute less.
+   To preserve fine texture in luma, give only exact patch matches
+   full similarity.
 6. Sharpen luma along each line with an unsharp mask, only at edges
    that stand clear of the noise left after smoothing; flat areas and
    texture are left as they are. Replace isolated colour spots (FM clicks
@@ -348,6 +361,14 @@ PSNR rewards smoothing. Stronger smoothing scores up to 3 dB higher on
 these synthetic images, but it flattens texture, so the default trades
 some PSNR for detail. On noiseless recordings, restoration stays within
 0.5 dB of the live decoder.
+
+With line timing held fixed, adaptive pixel sampling and per-pixel
+noise weighting improved PSNR over median sampling and row weighting
+alone on 97 of 100 simulated HF recordings. Tests covered Martin M1,
+Scottie S1, PD 120, and Robot 36 at 3, 8, and 15 dB SNR with fading,
+multipath, and interference. Mean gains ranged from 0.15 to 0.46 dB
+across mode and SNR combinations. PSNR changed by at most 0.01 dB on
+noiseless recordings. Text reading accuracy was about the same.
 
 In on-air examples with VIS header SNRs from about −7 to 15 dB,
 text and callsigns were easier to read after restoration. Below

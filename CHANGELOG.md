@@ -25,10 +25,12 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and decoded two overlapping transmissions.
 - Decode Audio and `open-sstv-decode --deep` now apply noise reduction
   to every image by default. Use `--deep --no-denoise` to decode pixels
-  as in live reception. Live decoding is unchanged. Noise reduction is
-  tuned to keep colour, texture and sharp edges rather than to remove the
-  most noise: it smooths brightness lightly, sharpens edges that stand
-  clear of the noise, and removes stray coloured specks. In tests it kept
+  as in live reception. Live decoding is unchanged.
+  Where the signal fades, averaging over the full pixel reduces the
+  effect of FM clicks. Noise reduction also gives less weight to nearby
+  pixels with weak signals. To preserve colour and texture, it smooths
+  brightness lightly, sharpens edges that stand clear of the noise,
+  and removes stray coloured specks. In tests it kept
   92 % of the source's colour saturation, compared with 86 % at the
   strength that removes the most noise. In Martin and Scottie modes it
   also realigns a colour channel that is off by a fraction of a pixel or

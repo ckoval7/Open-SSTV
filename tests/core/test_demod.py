@@ -22,9 +22,11 @@ from open_sstv.core.demod import (
     SSTV_WHITE_HZ,
     analytic_signal,
     baseband_frequency,
+    baseband_steps,
     demod_bandwidth_for_snr,
     instantaneous_frequency,
     sample_pixels,
+    step_frequency,
 )
 
 
@@ -271,6 +273,19 @@ def test_baseband_frequency_is_quieter_than_hilbert_in_noise() -> None:
     narrow = _trim_edges(baseband_frequency(noisy, fs, bandwidth_hz=500.0))
     mad = lambda x: float(np.median(np.abs(x - 1900.0)))  # noqa: E731
     assert mad(narrow) < 0.7 * mad(wide)  # ~0.5 measured
+
+
+def test_summed_steps_ignore_a_weak_moment() -> None:
+    """A burst at another frequency while the tone fades counts for little."""
+    fs = 48_000
+    audio = _tone(1700.0, 0.02, fs)
+    faded = audio.copy()
+    faded[400:500] = 0.1 * _tone(2300.0, 0.02, fs)[400:500]
+    steps = baseband_steps(faded, fs)[300:600]
+    by_power = float(step_frequency(steps.sum(), fs))
+    plain = float(step_frequency(steps, fs).mean())
+    assert abs(by_power - 1700.0) < 15.0
+    assert abs(by_power - 1700.0) < abs(plain - 1700.0) / 3.0
 
 
 def test_baseband_frequency_handles_short_buffers() -> None:
