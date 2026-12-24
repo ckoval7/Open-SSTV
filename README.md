@@ -205,7 +205,8 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history. &nbsp;|&nbsp;
   the whole recording. Each image appears in the gallery with noise
   reduction applied, including partial images and those without a VIS
   header. Missing rows are black. If there are no images, you’ll see
-  “No SSTV image found in file.”
+  “No SSTV image found in file.” You can also drag a
+  file from your file manager onto the RX panel.
 
 ### Logbook & QSO Logging (v0.4)
 - **Built-in QSO logbook** -- every transmission and reception can be captured

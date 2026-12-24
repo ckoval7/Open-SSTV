@@ -11,6 +11,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Drag and drop audio files.** Drop a WAV or FLAC file anywhere on the
+  RX panel to decode it, the same as choosing it with Decode Audio.
+  Drop one file at a time.
 - Right-click a live RX thumbnail and choose **Deep Decode** to search
   its recording again. Each result appears as a separate thumbnail
   alongside the original.

@@ -1231,6 +1231,7 @@ class MainWindow(QMainWindow):
         self._rx_panel.decode_audio_file_requested.connect(
             self._on_decode_audio_file_requested
         )
+        self._rx_panel.audio_file_dropped.connect(self._on_audio_file_dropped)
         # Audio strip: live gain pushes to the workers on every tick, and
         # a debounced persist to disk once the slider settles.  The worker
         # gain setters are the same ones _apply_config calls directly.
@@ -2500,6 +2501,16 @@ class MainWindow(QMainWindow):
         self._start_offline_decode(path, f"Decoding {Path(path).name}…")
 
     @Slot(str)
+    def _on_audio_file_dropped(self, path: str) -> None:
+        """RX panel → dropped WAV/FLAC: decode it as Decode Audio would."""
+        if self._offline_decode_thread is not None:
+            self.statusBar().showMessage(
+                "Decode already in progress — wait for it to finish.", 3000
+            )
+            return
+        self._start_offline_decode(path, f"Decoding {Path(path).name}…")
+
+    @Slot(str)
     def _on_deep_decode_requested(self, path: str) -> None:
         """Start Deep Decode unless a file decode is in progress.
 
@@ -2514,7 +2525,8 @@ class MainWindow(QMainWindow):
         self._start_offline_decode(path, "Searching the recording for images…")
 
     def _start_offline_decode(self, path: str, status: str) -> None:
-        """Start the background search shared by Decode Audio and Deep Decode.
+        """Start the background search shared by Decode Audio, file drops
+        and Deep Decode.
 
         Args:
             path: Path to the audio file to search.
