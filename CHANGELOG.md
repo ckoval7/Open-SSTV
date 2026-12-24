@@ -9,6 +9,12 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Drag and drop audio files.** Drop a WAV or FLAC file anywhere on the
+  RX panel to decode it, the same as choosing it with Decode Audio.
+  Drop one file at a time.
+
 ---
 
 ## [0.6.19] — 2026-11-02

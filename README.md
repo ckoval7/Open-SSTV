@@ -181,7 +181,8 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history. &nbsp;|&nbsp;
   from the RX panel; the result lands in the gallery exactly like a live
   decode. Pairs naturally with v0.3.6 RX audio recording for re-running
   marginal signals through the current decoder. Always enabled, including
-  during live capture (results interleave in the same gallery).
+  during live capture (results interleave in the same gallery). You can
+  also drag a file from your file manager onto the RX panel.
 
 ### Logbook & QSO Logging (v0.4)
 - **Built-in QSO logbook** -- every transmission and reception can be captured

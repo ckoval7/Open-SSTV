@@ -227,6 +227,8 @@ The layout mirrors the transmit side: an **image preview area** at the top that 
 
 The controls include a **Start Capture / Stop Capture** toggle button, a **Clear** button (resets the decoder to hunt for a new VIS header), and a **Save Image** button (saves the most recently decoded image).
 
+To decode a recording, click **Decode Audio** and choose a WAV or FLAC file, or drag one file from your file manager onto the Receive panel. The decoded image appears in the gallery. You can do this while capture is running.
+
 The **status label** shows the detected mode name, VIS code, and decode progress (for example, "Robot 36 — VIS 8 — 180/240 lines").
 
 At the bottom is the **image gallery** — a horizontal strip of thumbnails showing up to 20 recently decoded images, with the newest on the left. Double-click a thumbnail to save it, or right-click for a context menu with "Save As..." and "Copy to Clipboard" options.

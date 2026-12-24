@@ -25,6 +25,9 @@ decode_audio_file_requested():
     User clicked "Decode Audio".  The MainWindow handles the file
     picker and dispatches an offline-decode worker.  The decoded
     image lands in the gallery exactly like a live decode.
+audio_file_dropped(str):
+    User dropped a WAV or FLAC file on the panel.  Carries the local
+    path; the MainWindow decodes it just like Decode Audio.
 image_saved(PIL.Image.Image, Mode):
     User double-clicked a gallery thumbnail (or invoked Save As from
     the context menu). Wired by ``MainWindow`` to a ``QFileDialog``.
@@ -39,6 +42,7 @@ rx_image_selected(PIL.Image.Image):
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer, Signal, Slot
@@ -62,8 +66,28 @@ from open_sstv.ui.workers import RX_LISTENING
 #: ~2 missed beats means audio has actually stopped flowing.
 _LISTEN_STALL_S: float = 2.6
 
+#: File types a drop on the panel accepts, matching the Decode Audio picker.
+_AUDIO_SUFFIXES: frozenset[str] = frozenset({".wav", ".flac"})
+
 if TYPE_CHECKING:
     from PIL.Image import Image as PILImage
+    from PySide6.QtCore import QMimeData
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+
+
+def _dropped_audio_path(mime: QMimeData) -> str | None:
+    """Return the path of the one local audio file in ``mime``, else ``None``.
+
+    Only one file decode runs at a time, so a multi-file drag is refused
+    rather than decoding one file and silently ignoring the others.
+    """
+    urls = mime.urls()
+    if len(urls) != 1 or not urls[0].isLocalFile():
+        return None
+    path = Path(urls[0].toLocalFile())
+    if path.suffix.lower() not in _AUDIO_SUFFIXES or not path.is_file():
+        return None
+    return str(path)
 
 
 class RxPanel(QWidget):
@@ -74,6 +98,8 @@ class RxPanel(QWidget):
     #: User clicked "Decode Audio".  MainWindow runs the file picker
     #: + offline decode worker; result lands in this panel's gallery.
     decode_audio_file_requested = Signal()
+    #: User dropped an audio file on the panel (local path).
+    audio_file_dropped = Signal(str)
     image_saved = Signal(object, object)  # (PIL.Image, Mode)
     rx_image_selected = Signal(object)  # PIL.Image — for template {rx_image} slot
     #: v0.4: relay of the gallery's *Log QSO…* context action.
@@ -82,6 +108,9 @@ class RxPanel(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        # No child widget accepts drops, so Qt hands the panel drags over
+        # the preview, buttons and gallery too.
+        self.setAcceptDrops(True)
 
         self._capturing: bool = False
         self._current_mode: Mode | None = None
@@ -129,6 +158,10 @@ class RxPanel(QWidget):
         self._decode_audio_btn.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
+        self._decode_audio_btn.setToolTip(
+            "Decode a WAV or FLAC file.\n"
+            "You can also drop a file anywhere on this panel."
+        )
         self._decode_audio_btn.clicked.connect(self.decode_audio_file_requested.emit)
         layout.addWidget(self._decode_audio_btn)
 
@@ -171,6 +204,28 @@ class RxPanel(QWidget):
         self._gallery.image_preview_requested.connect(self._show_gallery_image)
         self._gallery.log_qso_requested.connect(self.log_qso_requested)
         layout.addWidget(self._gallery)
+
+    # === drag and drop ===
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
+        """Accept a drag that carries exactly one local WAV or FLAC file."""
+        if _dropped_audio_path(event.mimeData()) is None:
+            event.ignore()
+            return
+        # Copy, never Move: a Move could make the file manager delete the
+        # source recording.
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
+        """Emit ``audio_file_dropped`` with the dropped file's path."""
+        path = _dropped_audio_path(event.mimeData())
+        if path is None:
+            event.ignore()
+            return
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        self.audio_file_dropped.emit(path)
 
     # === public API used by MainWindow ===
 
