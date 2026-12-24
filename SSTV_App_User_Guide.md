@@ -1037,11 +1037,7 @@ A common QSO move: you receive a picture, then you want to reply with a card tha
 
 Right-click an RX gallery thumbnail to choose **View**, **Save As…**, **Copy to Clipboard**, or **Log QSO…**.
 
-To search a live reception again, right-click its thumbnail and choose **Deep Decode**. You get the same slower, more thorough search as **Decode Audio**. It can recover partial pictures, find images without a VIS header, and regain line sync. For ML assistance, enable **Steer line timing in Decode Audio**. Each result appears in a new thumbnail and leaves the original unchanged.
-
-For live reception, the recording is stored as a WAV in the gallery’s temporary folder and linked to the thumbnail. The gallery holds 20 pictures. Removing a thumbnail or quitting the app deletes its temporary WAV. If you enable **Save audio file alongside each decoded image**, the thumbnail links to the saved file instead. Gallery cleanup never deletes saved recordings. **Deep Decode** is unavailable for pictures from **Decode Audio** or any thumbnail without a recording.
-
-Only one search can run at a time. If you start either command during a search, you’ll see “Decode already in progress — wait for it to finish.” For both commands, logbook drafts use the recording’s file modification time and leave the rig frequency blank.
+Only one **Decode Audio** search can run at a time. If you start another, you’ll see “Decode already in progress — wait for it to finish.” Logbook drafts for its pictures use the recording’s file modification time and leave the rig frequency blank.
 
 ---
 

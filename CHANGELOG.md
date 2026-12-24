@@ -14,9 +14,6 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Drag and drop audio files.** Drop a WAV or FLAC file anywhere on the
   RX panel to decode it, the same as choosing it with Decode Audio.
   Drop one file at a time.
-- Right-click a live RX thumbnail and choose **Deep Decode** to search
-  its recording again. Each result appears as a separate thumbnail
-  alongside the original.
 - **Decode every image in a recording.** Choose Decode Audio on the RX
   panel to add the images from a WAV or FLAC file to the gallery. Run
   `open-sstv-decode in.wav -o out.png --deep` to save them as files.
@@ -26,7 +23,7 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   recovered at least 90 % of the lines in each of 88 trials at 0 and
   −6 dB. On air, it separated a 22-line false start from a full image
   and decoded two overlapping transmissions.
-- **Decode Audio**, **Deep Decode**, and `open-sstv-decode --deep` now
+- **Decode Audio** and `open-sstv-decode --deep` now
   apply noise reduction to every image by default. It keeps a little
   grain so that thin strokes, such as coloured lettering in Martin M2,
   stay sharp and separate. In Martin and Scottie modes it also realigns a

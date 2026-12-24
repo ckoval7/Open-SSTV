@@ -431,14 +431,3 @@ def test_live_images_carry_their_recording_to_the_reader(window: MainWindow,
     assert RESTORED_INFO_KEY not in first.info  # only the newest image keeps its copy
     assert AUDIO_INFO_KEY not in first.info
     assert RECORDING_INFO_KEY not in second.info
-
-
-def test_live_images_keep_their_recording_for_deep_decode(window: MainWindow,
-                                                          monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(window, "_request_picture_text", lambda *a: None)
-    window._on_rx_audio_ready(np.zeros(4800), Mode.MARTIN_M1, 44, 48_000)
-    _receive(window, _image())
-    key = window._rx_panel.latest_image_key()
-    assert window._rx_panel._gallery.recording(key) is not None
-    _receive(window, _image())  # no recording: nothing to decode again
-    assert window._rx_panel._gallery.recording(window._rx_panel.latest_image_key()) is None

@@ -15,19 +15,16 @@ Interaction model:
 * Double-click: fires ``image_activated(PIL.Image, Mode)`` for the
   parent to surface in a save dialog.
 * Right-click to choose *View*, *Save As…*, *Copy to Clipboard*, or
-  *Log QSO…*. *Deep Decode* is available when the recording exists.
+  *Log QSO…*.
 """
 from __future__ import annotations
 
-import io
 import logging
 import shutil
 import tempfile
-import wave
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import numpy as np
 from PIL import Image as PILImageModule
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QStandardItem, QStandardItemModel
@@ -67,13 +64,6 @@ _KEY_ROLE = Qt.ItemDataRole.UserRole + 4
 _STATION_CALL_ROLE = Qt.ItemDataRole.UserRole + 5
 _TEXT_ROLE = Qt.ItemDataRole.UserRole + 6
 _TEXT_CALL_ROLE = Qt.ItemDataRole.UserRole + 7
-#: The recording behind the image (a path), and whether the gallery wrote
-#: it into its temp directory (and so deletes it with the image).
-_RECORDING_ROLE = Qt.ItemDataRole.UserRole + 8
-_OWN_RECORDING_ROLE = Qt.ItemDataRole.UserRole + 9
-
-#: Context-menu label of the action that decodes an image's recording again.
-DEEP_DECODE = "Deep Decode"
 
 
 class ImageGalleryWidget(QListView):
@@ -97,8 +87,6 @@ class ImageGalleryWidget(QListView):
     #: pre-filled capture dialog for this image.  The int is the image's
     #: key (``add_image``), for the callsign read with it.
     log_qso_requested = Signal(object, object, int)  # (PIL.Image, Mode, key)
-    #: Emits the recording path when the user selects Deep Decode.
-    deep_decode_requested = Signal(str)
 
     def __init__(self, parent: QListView | None = None) -> None:
         super().__init__(parent)
@@ -201,7 +189,6 @@ class ImageGalleryWidget(QListView):
                 old_path = evicted.data(_IMAGE_PATH_ROLE)
                 if old_path:
                     Path(old_path).unlink(missing_ok=True)
-                _drop_recording(evicted)
                 # In the in-memory fallback path the PIL image lives in
                 # the item's data; ``removeRow`` should drop the QStandardItem
                 # but Qt's PyObject ownership across the C++ boundary has bit
@@ -244,69 +231,6 @@ class ImageGalleryWidget(QListView):
             item.setData(sender_call, _TEXT_CALL_ROLE)
             self._relabel(item)
 
-    def set_recording(self, key: int, audio: object, sample_rate: int) -> None:
-        """Attach a temporary 16-bit WAV to a gallery image for Deep Decode.
-
-        Args:
-            key: Gallery image key.
-            audio: Audio samples in the range [-1, 1].
-            sample_rate: Sample rate in Hz.
-
-        Raises:
-            OSError: If a temporary recording cannot be removed.
-        """
-        item = self._item(key)
-        if item is None or self._tmpdir is None:
-            return
-        arr = np.asarray(audio, dtype=np.float64).ravel()
-        if arr.size == 0 or sample_rate <= 0:
-            return
-        path = Path(self._tmpdir) / f"rec_{self._image_counter}.wav"
-        self._image_counter += 1
-        try:
-            buf = io.BytesIO()
-            with wave.open(buf, "wb") as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)
-                wf.setframerate(int(sample_rate))
-                wf.writeframes((np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes())
-            path.write_bytes(buf.getvalue())
-        except OSError:
-            _log.warning("Could not keep the recording of a gallery image.", exc_info=True)
-            path.unlink(missing_ok=True)
-            return
-        _drop_recording(item)
-        item.setData(str(path), _RECORDING_ROLE)
-        item.setData(True, _OWN_RECORDING_ROLE)
-
-    def set_recording_file(self, key: int, path: str | Path) -> None:
-        """Link a saved recording to a gallery image and preserve the file on removal.
-
-        Args:
-            key: Gallery image key.
-            path: Path to the saved audio file.
-
-        Raises:
-            OSError: If a temporary recording cannot be removed.
-        """
-        item = self._item(key)
-        if item is not None:
-            _drop_recording(item)
-            item.setData(str(path), _RECORDING_ROLE)
-            item.setData(False, _OWN_RECORDING_ROLE)
-
-    def recording(self, key: int | None) -> str | None:
-        """Look up the recording for a gallery image.
-
-        Args:
-            key: Gallery image key or ``None``.
-
-        Returns:
-            The file path as a string, or ``None`` if no recording is available.
-        """
-        item = None if key is None else self._item(key)
-        return None if item is None else _recording_of(item)
-
     def info(self, key: int | None) -> tuple[str | None, str | None, object]:
         """``(station-ID call, call from the text, PictureText)`` for image ``key``.
 
@@ -345,7 +269,6 @@ class ImageGalleryWidget(QListView):
                 old_path = item.data(_IMAGE_PATH_ROLE)
                 if old_path:
                     Path(old_path).unlink(missing_ok=True)
-                _drop_recording(item)
                 # Symmetric with the eviction path: drop the in-memory PIL
                 # ref before model.clear() so the handle is gone even if
                 # something else still references the item.
@@ -427,10 +350,6 @@ class ImageGalleryWidget(QListView):
         # frequency most decodes are third-party traffic \u2014 operators
         # monitor freely, then log just the exchange that was theirs.
         menu.addAction("Log QSO\u2026")
-        if _recording_of(item) is not None:
-            # Decode the image's recording again with the slower search
-            # Decode Audio uses: lost sync, a missed VIS, a fade.
-            menu.addAction(DEEP_DECODE)
         action = menu.exec(self.mapToGlobal(pos))
         if action is not None:
             self._dispatch_context_action(item, action.text())
@@ -448,11 +367,6 @@ class ImageGalleryWidget(QListView):
         """
         mode = self._coerce_mode(item.data(_MODE_ROLE))
         if mode is None:
-            return
-        if label == DEEP_DECODE:
-            path = _recording_of(item)
-            if path is not None:
-                self.deep_decode_requested.emit(path)
             return
         image = _load_item_image(item)
         if image is None:
@@ -474,35 +388,6 @@ class ImageGalleryWidget(QListView):
             self.log_qso_requested.emit(image, mode, -1 if key is None else int(key))
 
 
-def _recording_of(item: QStandardItem) -> str | None:
-    """Check for a recording on disk for a gallery item.
-
-    Args:
-        item: Gallery item to check.
-
-    Returns:
-        The file path as a string, or ``None`` if no recording is available.
-    """
-    path = item.data(_RECORDING_ROLE)
-    return str(path) if path and Path(path).exists() else None
-
-
-def _drop_recording(item: QStandardItem) -> None:
-    """Detach the recording and delete the file only if it is temporary.
-
-    Args:
-        item: Gallery item to update.
-
-    Raises:
-        OSError: If a temporary recording cannot be removed.
-    """
-    path = item.data(_RECORDING_ROLE)
-    if path and item.data(_OWN_RECORDING_ROLE):
-        Path(path).unlink(missing_ok=True)
-    item.setData(None, _RECORDING_ROLE)
-    item.setData(None, _OWN_RECORDING_ROLE)
-
-
 def _load_item_image(item: QStandardItem) -> PILImage | None:
     """Load the PIL Image for a gallery item.
 
@@ -519,4 +404,4 @@ def _load_item_image(item: QStandardItem) -> PILImage | None:
     return item.data(_PIL_IMAGE_ROLE)  # type: ignore[return-value]
 
 
-__all__ = ["DEEP_DECODE", "ImageGalleryWidget"]
+__all__ = ["ImageGalleryWidget"]

@@ -285,8 +285,8 @@ sync line spans two display rows in PD modes.
 
 ### Image restoration
 
-Deep search reduces noise by default. In **Decode Audio**, **Deep Decode**,
-and `open-sstv-decode --deep`, you’ll see more grain and clearer gaps
+Deep search reduces noise by default. In **Decode Audio** and
+`open-sstv-decode --deep`, you’ll see more grain and clearer gaps
 between thin coloured strokes. The difference is particularly visible
 in red lettering on black in Martin M2. Use ``--deep --no-denoise`` to
 run the same search with live pixel processing. Live reception is unchanged.
