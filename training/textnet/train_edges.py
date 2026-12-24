@@ -24,7 +24,7 @@ from torch.utils.data import DataLoader, Dataset
 from open_sstv.ml import runtime as rt
 from open_sstv.ml import textnet as tn
 from training.textnet.model import Detector, export
-from training.textnet.train_det import items
+from training.textnet.train_det import items, planes
 
 S = tn.DET_STRIDE
 U = tn.EDGE_UNIT
@@ -53,8 +53,9 @@ def target(boxes: list, h: int, w: int) -> np.ndarray:
 
 
 class Pictures(Dataset):
-    def __init__(self, its) -> None:
-        self.its = its
+    def __init__(self, its, n_in: int = 4, drop_audio: float = 0.0, drop_picture: float = 0.0) -> None:
+        self.its, self.n_in = its, n_in
+        self.drop_audio, self.drop_picture = drop_audio, drop_picture
 
     def __len__(self) -> int:
         return len(self.its)
@@ -64,17 +65,23 @@ class Pictures(Dataset):
         img = np.asarray(Image.open(path).convert("RGB"))
         boxes = np.array([t["box"] for t in info["text"]], np.float32).reshape(-1, 4)
         top, bottom = info["rows"]
+        audio = planes(path) if self.n_in > 4 and random.random() >= self.drop_audio else None
         if random.random() < HALF_P:
             hh, hw = img.shape[0] // 2, img.shape[1] // 2
             img = np.round(img[:hh * 2, :hw * 2].reshape(hh, 2, hw, 2, 3).mean((1, 3))).astype(np.uint8)
             boxes, top, bottom = boxes / 2, top / 2, bottom / 2
+            audio = audio.half() if audio is not None else None
         boxes = [b for b in boxes if b[1] >= top and b[3] <= bottom and b[3] - b[1] >= 5]
         h, w = img.shape[:2]
         y, x = random.randint(0, max(0, h - CROP)), random.randint(0, max(0, w - CROP))
+        aud_in = tn.fit_crop(tn.det_input(img, audio), self.n_in)[4:, y:y + CROP, x:x + CROP]
         img = img[y:y + CROP, x:x + CROP]
-        img = np.pad(img, [(0, CROP - img.shape[0]), (0, CROP - img.shape[1]), (0, 0)])
+        pad = [(0, CROP - img.shape[0]), (0, CROP - img.shape[1])]
+        x_in = np.concatenate([tn._planes(np.pad(img, pad + [(0, 0)])), np.pad(aud_in, [(0, 0)] + pad)])
+        if audio is not None and random.random() < self.drop_picture:
+            x_in[:4] = 0.0  # blind: measure the lines from the audio planes
         bx = [(a - x, b - y, c - x, d - y) for a, b, c, d in boxes]
-        return torch.from_numpy(tn._planes(img)), torch.from_numpy(target(bx, CROP // S, CROP // S))
+        return torch.from_numpy(x_in), torch.from_numpy(target(bx, CROP // S, CROP // S))
 
 
 def loss_fn(y: torch.Tensor, tg: torch.Tensor) -> torch.Tensor:
@@ -84,17 +91,24 @@ def loss_fn(y: torch.Tensor, tg: torch.Tensor) -> torch.Tensor:
     return (v * m).sum() / m.sum().clamp(min=1)
 
 
-def evaluate(model, det, its, dev, n: int = 500) -> dict:
-    """Edge errors, in shares of the text height, on the finder's own boxes: before and after."""
+def evaluate(model, det, its, dev, n: int = 500, blind: bool = False) -> dict:
+    """Edge errors, in shares of the text height, on the finder's own boxes: before and after.
+    ``blind`` hides the picture from the edge model (not the finder)."""
     from training.textnet.train_det import iou
 
     model.eval()
     old, new = [], []
     for path, info in its[:n]:
         img = np.asarray(Image.open(path).convert("RGB"))
-        prob = tn.detect_map(det, img)
+        audio = planes(path)
+        if blind and audio is None:
+            continue
+        prob = tn.detect_map(det, img, audio)
+        x = tn.fit_crop(tn.det_input(img, audio), model.d1.conv.in_channels)
+        if blind:
+            x[:4] = 0.0
         with torch.inference_mode():
-            m = model(torch.from_numpy(tn._planes(img))[None].to(dev))[0].cpu().numpy()
+            m = model(torch.from_numpy(x)[None].to(dev))[0].cpu().numpy()
         for b, _ in tn.boxes_from_map(prob, img.shape[:2]):
             g = max((t["box"] for t in info["text"]), key=lambda g: iou(g, b), default=None)
             if g is None or iou(g, b) < 0.4:
@@ -117,7 +131,9 @@ def residuals(edges_path: str, det_path: str, its, n: int) -> np.ndarray:
     out = []
     for path, info in its[:n]:
         img = np.asarray(Image.open(path).convert("RGB"))
-        for b, _ in tn.lines_from_maps(tn.detect_map(det, img), tn.edge_maps(edges, img), img.shape[:2]):
+        audio = planes(path)
+        prob, reach = tn.detect_map(det, img, audio), tn.edge_maps(edges, img, audio)
+        for b, _ in tn.lines_from_maps(prob, reach, img.shape[:2]):
             g = max((t["box"] for t in info["text"]), key=lambda g: iou(g, b), default=None)
             if g is not None and iou(g, b) >= 0.4:
                 e = (np.array(b) - g) / max(1, g[3] - g[1])
@@ -136,6 +152,10 @@ def main() -> None:
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--audio", action="store_true", help="audio planes as extra input (``det_planes``)")
+    ap.add_argument("--drop-audio", type=float, default=0.2, help="share of pictures trained without it")
+    ap.add_argument("--drop-picture", type=float, default=0.0,
+                    help="share of pictures with audio trained blind, their picture planes zeroed")
     a = ap.parse_args()
     from training.textnet import gpu
 
@@ -145,14 +165,15 @@ def main() -> None:
     random.Random(0).shuffle(va)
     print(f"train {len(tr)} pictures, val {len(va)}", flush=True)
     det = rt.load(a.init)
-    model = Detector(n_out=4)
+    n_in = tn.DET_IN_AUDIO if a.audio else 4
+    model = Detector(n_in=n_in, n_out=4)
     head = {k: v.clone() for k, v in model.head.state_dict().items()}
     from training.textnet.model import load_npz
 
     load_npz(model, a.init)  # copies the one-output head too; put a fresh one back
     model.head.load_state_dict(head)
     model = model.to(dev)
-    tl = DataLoader(Pictures(tr), batch_size=a.batch, shuffle=True, num_workers=a.workers,
+    tl = DataLoader(Pictures(tr, n_in, a.drop_audio, a.drop_picture), batch_size=a.batch, shuffle=True, num_workers=a.workers,
                     persistent_workers=a.workers > 0, drop_last=True)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.epochs * len(tl), pct_start=0.1)
@@ -174,6 +195,9 @@ def main() -> None:
             best = sum(r["refined"])
             Path(a.out).parent.mkdir(parents=True, exist_ok=True)
             export(model, a.out, {"model": "textnet_edges"})
+    if a.audio:
+        load_npz(model, a.out)
+        print(f"best, blind: {evaluate(model.to(dev), det, va, dev, blind=True)}", flush=True)
     err = residuals(a.out, a.init, tr[:: max(1, len(tr) // 2000)], 2000)
     np.save(str(a.out).replace(".npz", "_errors.npy"), err)
     print(f"{len(err)} box errors, median {np.median(err, 0).round(3)}, spread {err.std(0).round(3)}")

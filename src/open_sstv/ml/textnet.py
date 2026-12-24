@@ -51,16 +51,34 @@ EDGE_UNIT = 16.0  # pixels per unit of the edge model's outputs
 EDGE_REACH = 48.0  # a cell says where a line's left or right end is only from this near
 MERGE_GAP = 0.8  # of the line height: word spaces are 0.3-0.6
 GRAMMAR_WEIGHT = 1.0
-# A reading at or above this confidence is shown as read; below it, as a
-# guess. On 187 on-air pictures, 100 callsigns read at or above it were right
-# and 2 wrong (``training/textnet/onair_set.py``).
-CONFIDENT = 0.92
+# Without audio planes, a reading at or above this confidence is shown as
+# read; below it, as a guess. With them, ``CONFIDENT_LINE`` decides.
+CONFIDENT = 0.90
 #: ... and has at least this many characters (spaces aside). On the card
 #: corpus and meme_sources (421 confident reads), 19 of the 24 two- and
 #: three-character ones matched no text in the picture: small marks the
 #: detector boxed, read as "73" or "RON". Every confident read of four or
 #: more characters was on a real line.
 MIN_CONFIDENT_CHARS = 4
+#: With audio planes, a line is confident when it is right with at least
+#: this probability, judged with two more reads of it: one from the audio
+#: planes alone and one from the picture alone (``line_probability``). On
+#: 125 on-air pictures kept out of tuning, 97 callsigns that cleared it were
+#: right and 3 wrong (``training/textnet/onair_set.py``).
+CONFIDENT_LINE = 0.9
+#: Lines under this confidence are not worth the two extra reads.
+SECOND_READ_MIN = 0.5
+#: ``line_probability``'s logistic weights: the reading's confidence; for the
+#: audio-only read its confidence if it agrees, its similarity, and
+#: whether it agrees; the same for the picture-only read; the length; and a
+#: constant. Fitted on 2,435 generated validation lines, none from the card
+#: or on air (training/textnet/fit_confidence.py).
+LINE_WEIGHTS = (
+    1.49,
+    0.295, -0.139, 0.237,
+    0.348, -0.118, 0.19,
+    -1.942, -1.138,
+)
 #: A character scoring below this (``char_confidence``) is shown as "?".
 #: On validation reads, characters at or above it were right 97.5 % of
 #: the time, and it kept 83 % of the right ones.
@@ -104,18 +122,20 @@ class TextRead:
     id_match: str | None = None  # a station-ID callsign this line agrees with
     chars: tuple[float, ...] = ()  # each character's probability (``char_confidence``)
     prior_match: str | None = None  # a likely callsign (``read_line``) that vouches for this line
+    right: float | None = None  # the line's probability of being right (``line_probability``)
 
     @property
     def confident(self) -> bool:
-        """True when a station ID or a likely call confirms the reading, or it clears
-        ``CONFIDENT`` and has ``MIN_CONFIDENT_CHARS`` characters.
+        """True when a station ID or a likely call confirms the reading, or it has
+        ``MIN_CONFIDENT_CHARS`` characters and clears ``CONFIDENT_LINE``
+        (``CONFIDENT`` without audio planes).
 
         Show other readings as guesses or not at all.
         """
         if self.id_match is not None or self.prior_match is not None:
             return True
-        return (self.confidence >= CONFIDENT
-                and len(self.text.replace(" ", "")) >= MIN_CONFIDENT_CHARS)
+        sure = self.confidence >= CONFIDENT if self.right is None else self.right >= CONFIDENT_LINE
+        return sure and len(self.text.replace(" ", "")) >= MIN_CONFIDENT_CHARS
 
     @property
     def marked(self) -> str:
@@ -267,10 +287,12 @@ def detect_map(w: rt.Weights, rgb: NDArray,
     return rt.sigmoid(_fcn(w, fit_crop(det_input(rgb, audio), w["d1.weight"].shape[1]))[0])
 
 
-def edge_maps(w: rt.Weights, rgb: NDArray) -> NDArray[np.float32]:
+def edge_maps(w: rt.Weights, rgb: NDArray,
+              audio: AudioPlanes | None = None) -> NDArray[np.float32]:
     """Predict distances from each cell centre to the four edges of its text line.
 
     ``w`` contains the edge model weights. ``rgb`` is an ``(H, W, 3)`` uint8 picture.
+    ``audio`` supplies its audio planes for a model trained with them.
 
     Return a float32 array of shape ``(4, h, w)`` on the detector grid. The channels
     give left, top, right, and bottom distances in units of ``EDGE_UNIT`` pixels.
@@ -278,7 +300,7 @@ def edge_maps(w: rt.Weights, rgb: NDArray) -> NDArray[np.float32]:
     Raises:
         KeyError: If ``w`` lacks a required tensor or the dilation list.
     """
-    return _fcn(w, _planes(rgb))
+    return _fcn(w, fit_crop(det_input(rgb, audio), w["d1.weight"].shape[1]))
 
 
 def _fcn(w: rt.Weights, x: NDArray) -> NDArray[np.float32]:
@@ -478,7 +500,7 @@ def detect_boxes(det: rt.Weights, rgb: NDArray,
     def find(img: NDArray, planes: AudioPlanes | None) -> list[tuple[int, int, int, int]]:
         prob = detect_map(det, img, planes)
         found = (boxes_from_map(prob, img.shape[:2], edge=BOX_EDGE) if edges is None
-                 else lines_from_maps(prob, edge_maps(edges, img), img.shape[:2]))
+                 else lines_from_maps(prob, edge_maps(edges, img, planes), img.shape[:2]))
         return [b for b, _ in found]
 
     boxes = find(rgb, audio)
@@ -920,6 +942,48 @@ def read_box(rgb: NDArray, box: tuple[int, int, int, int],
     return best
 
 
+def line_probability(rgb: NDArray, read: TextRead,
+                     rec: rt.Weights | tuple[rt.Weights, ...], audio: AudioPlanes) -> float:
+    """The probability that ``read`` is right, from two more reads of its box.
+
+    One sees only the audio planes and the other only the picture. Noise
+    that turns one letter into another in the picture seldom does the same
+    in the audio planes, so agreement counts as well as confidence.
+    """
+    found = line_evidence(rgb, read, rec, audio)
+    score = sum(w * f for w, f in zip(LINE_WEIGHTS, found, strict=True))
+    return 1.0 / (1.0 + math.exp(-score))
+
+
+def line_evidence(rgb: NDArray, read: TextRead, rec: rt.Weights | tuple[rt.Weights, ...],
+                  audio: AudioPlanes) -> list[float]:
+    """What ``line_probability`` weighs, in the order of ``LINE_WEIGHTS``."""
+    def bare(text: str) -> str:
+        return callsign.normalize(text).replace(" ", "")
+
+    def logit(p: float) -> float:
+        p = min(max(p, 0.01), 0.995)
+        return math.log(p / (1.0 - p))
+
+    text = bare(read.text)
+    crop = crop_line(rgb, read.box, audio)
+    found = [logit(read.confidence)]
+    for hidden in (slice(0, 4), slice(4, None)):  # the picture's planes, then the audio's
+        x = crop.copy()
+        x[hidden] = 0.0
+        got, lp, _ = rerank(beam_search(read_logits(rec, x)))
+        other = bare(got)
+        alike = 1.0 - _edits(text, other) / max(len(text), len(other), 1)
+        agrees = float(other == text)
+        found += [agrees * logit(math.exp(lp / max(1, len(got)))), alike, agrees]
+    return [*found, min(len(text), 12) / 12.0, 1.0]
+
+
+def _takes_audio(rec: rt.Weights | tuple[rt.Weights, ...]) -> bool:
+    recs = (rec,) if isinstance(rec, rt.Weights) else rec
+    return all(w["c1.weight"].shape[1] == REC_IN_AUDIO for w in recs)
+
+
 def _vouch(text: str, chars: tuple[float, ...], call: str) -> tuple[float, ...]:
     """``chars`` with the word ``call`` of ``text`` set sure: a station ID read it."""
     out, pos = list(chars), 0
@@ -961,7 +1025,9 @@ def read_text(rgb: NDArray,
               stacked: bool = True, reread: bool = True) -> list[TextRead]:
     """Find and read every text line on ``rgb`` (``(H, W, 3)`` uint8), top to bottom.
 
-    ``audio`` are the picture's audio planes, passed to ``read_line``.
+    ``audio`` are the picture's audio planes, passed to ``read_line``. With
+    them, each likely line is read twice more to judge whether it is right
+    (``line_probability``).
 
     Readings below ``min_confidence`` (the per-character geometric mean) or
     ``min_weakest`` (the doubtful-character score, ``TextRead.weakest``)
@@ -982,13 +1048,19 @@ def read_text(rgb: NDArray,
         return []
     det, rec = weights
     rgb = np.asarray(rgb)
+    judge = audio is not None and _takes_audio(rec)
     out = []
     for box in detect_boxes(det, rgb, audio):
         read = read_box if reread else read_line
         r = read(rgb, box, rec, known_calls=known_calls, likely_calls=likely_calls,
                  recent_calls=recent_calls, audio=audio)
-        if r is not None and r.text:
-            out.append(r)
+        if r is None or not r.text:
+            continue
+        if (judge and r.confidence >= SECOND_READ_MIN and r.id_match is None
+                and r.prior_match is None
+                and len(r.text.replace(" ", "")) >= MIN_CONFIDENT_CHARS):
+            r = replace(r, right=line_probability(rgb, r, rec, audio))  # type: ignore[arg-type]
+        out.append(r)
     if stacked:
         from open_sstv.ml.stacked import read_stacked
 
@@ -1036,12 +1108,14 @@ def legibility(reads: list[TextRead]) -> float:
 
 
 __all__ = [
-    "CHARSET", "CONFIDENT", "MIN_CONFIDENT_CHARS", "CROP_H", "ID_EDITS", "ID_MARGIN", "N_CLASSES",
+    "CHARSET", "CONFIDENT", "CONFIDENT_LINE", "MIN_CONFIDENT_CHARS", "CROP_H", "ID_EDITS",
+    "ID_MARGIN", "N_CLASSES",
     "PRIOR_CONFIDENT", "PRIOR_MARGIN", "SHOW_SHARE", "SURE_CHAR", "char_confidence",
     "TextRead", "align", "apply_ids", "apply_priors", "beam_search", "boxes_from_map",
     "crop_line", "fit_crop",
     "wants_audio",
     "ctc_log_likelihood", "detect_map",
-    "encode_label", "greedy", "label_ok", "legibility", "load_weights", "merge_boxes", "read_line",
+    "encode_label", "greedy", "label_ok", "legibility", "line_probability",
+    "load_weights", "merge_boxes", "read_line",
     "read_logits", "read_text", "recognize_logits", "rerank", "weakest", "with_stacked",
 ]

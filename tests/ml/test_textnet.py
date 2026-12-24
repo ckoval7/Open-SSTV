@@ -410,3 +410,43 @@ def test_short_or_confident_reads_are_not_read_again(monkeypatch: pytest.MonkeyP
     tn.read_box(np.zeros((256, 320, 3), np.uint8), (0, 200, 40, 236), ())
     tn.read_box(np.zeros((256, 320, 3), np.uint8), (100, 200, 300, 236), ())
     assert len(calls) == 2
+
+
+def _judged(monkeypatch: pytest.MonkeyPatch, audio_says: str, picture_says: str) -> float:
+    """``line_probability`` of a clear "K1ABC" when the two extra reads say these."""
+    def fake_logits(rec, x):
+        return _logp(audio_says if not x[:4].any() else picture_says)
+
+    monkeypatch.setattr(tn, "crop_line", lambda rgb, box, audio=None: np.ones((15, 32, 60)))
+    monkeypatch.setattr(tn, "read_logits", fake_logits)
+    read = _read("K1ABC", (0, 0, 60, 16), 0.93)
+    return tn.line_probability(np.zeros((16, 60, 3), np.uint8), read, (), None)
+
+
+def test_a_line_is_surer_when_the_audio_and_the_picture_agree(monkeypatch) -> None:
+    both = _judged(monkeypatch, "K1ABC", "K1ABC")
+    assert both > _judged(monkeypatch, "K1ABD", "K1ABC")
+    assert both > _judged(monkeypatch, "K1ABC", "K1ABD")
+    assert both > _judged(monkeypatch, "W9XYZ", "W9XYZ")
+
+
+def test_the_judged_probability_replaces_the_confidence() -> None:
+    from dataclasses import replace
+
+    sure = _read("K1ABC", (0, 0, 60, 16), 0.99)
+    assert sure.confident
+    assert not replace(sure, right=0.5).confident
+    assert replace(_read("K1ABC", (0, 0, 60, 16), 0.6), right=0.95).confident
+    assert not replace(_read("K1A", (0, 0, 60, 16), 0.99), right=0.99).confident
+
+
+@pytest.mark.parametrize("with_audio", [True, False])
+def test_lines_are_judged_only_with_audio(monkeypatch, with_audio) -> None:
+    det, rec = tn.load_weights()
+    monkeypatch.setattr(tn, "detect_boxes", lambda det, rgb, audio=None: [(0, 0, 60, 16)])
+    monkeypatch.setattr(tn, "read_line", lambda rgb, box, rec=None, **kw: _read("K1ABC", box, 0.8))
+    monkeypatch.setattr(tn, "line_probability", lambda *a: 0.97)
+    (read,) = tn.read_text(np.zeros((32, 64, 3), np.uint8), (det, rec), stacked=False,
+                           reread=False, audio=object() if with_audio else None)
+    assert read.right == (0.97 if with_audio else None)
+    assert read.confident == with_audio

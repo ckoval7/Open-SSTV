@@ -115,11 +115,11 @@ distributions are averaged before the offset is chosen.
 
 ### TextNet: detect, fit line edges, and read
 
-- **Detector:** a 105k-parameter network (0.4 MB) estimates the probability
-  of text in each 4 × 4 cell of the RGB and luma planes.
-- **Line edges:** a second 105k-parameter network (0.4 MB) estimates the
-  bounds of the lettering. TextNet separates lines by vertical position
-  and joins nearby words on the same row.
+- **Detector:** the finder uses RGB, luma, and any available audio planes
+  to estimate the probability of text in each 4 × 4 cell.
+- **Line edges:** a second network uses the same inputs to estimate the
+  distances from each cell centre to the four edges of a line. TextNet
+  separates lines by height on the page and joins nearby words on each row.
 - **Recognizer:** TextNet pads each box and scales it to 32 rows. Six
   convolutions and a series of dilated 1-D convolutions produce one
   output column per four input pixels. The character set includes
@@ -128,10 +128,17 @@ distributions are averaged before the offset is chosen.
 - **Decoding:** CTC prefix beam search (beam 12) ranks candidate lines
   with the callsign grammar (`callsign.score`). Station IDs and known
   callsigns can help resolve uncertain readings.
-- **Confidence:** without an ID or prior match, a confident line needs
-  at least four non-space characters and a score of 0.92 or higher.
-  A replacement from an alternate crop needs 0.98. Less certain lines
-  can appear with question marks (see "Phase 5").
+- **Confidence:** a station ID match or a prior match is enough to mark
+  a line as confident. Otherwise, the line needs at least four non-space
+  characters. With audio, the estimated probability of an exact reading
+  must reach 0.90 (`CONFIDENT_LINE`). The estimate combines three reads
+  of the same box, one with all planes, one with the picture planes
+  blanked, and one with the audio planes blanked. Without audio, as when
+  you open an image file, the reading's own score must reach 0.90
+  (`CONFIDENT`). Before either check, TextNet caps the score of a
+  replacement from an alternate crop below `CONFIDENT` if it scored
+  less than 0.98 (`REREAD_CONFIDENT`). Question marks indicate uncertain
+  characters (see "Phase 5").
 - **Critic (experimental):** ranking decodes by text likelihood gave the same
   exact line score as always steering on the simulated
   card (see "Phase 4 results"). `deep_search` omits this step.
@@ -1403,6 +1410,73 @@ confident readings. Neither change shipped.
 desktop CPU. Before the edge model, the cache held four of the six text
 models, so each read reloaded some weights from disk. All models now
 stay in memory after loading.
+
+## Varied text and reading from audio alone (24 Dec 2026)
+
+Training for the finder, the line-edge model, and both readers included
+29,960 new generated pictures. The `varied` set (11,960 pictures) covered
+more fonts and sizes, warped and outlined lettering, and a wider range of
+brightness levels (`training/datagen/wordart.py`). The `onair` set (18,000
+pictures) followed layouts common in received SSTV pictures
+(`training/datagen/templates.py`). Training included examples with the
+picture planes or the audio planes blanked so each model could work with
+either input alone.
+
+On the on-air dev split, the new models read 85 of 124 lines with both
+inputs and 84 with audio alone. The previous models read 78 with both
+inputs and none with audio alone because the finder required the picture.
+In the audio-only run, the picture planes were blanked. The decoder still
+tracked sync to locate each scan line before extracting the audio planes.
+This test did not measure text detection in unsynchronised audio.
+
+### Line confidence
+
+At the previous score threshold of 0.92, the new readers correctly
+identified 15 of 55 callsigns on dev with confidence and misread 2.
+The previous readers got 20 right and none wrong. At 0.84, the new
+readers produced 33 correct and 7 incorrect confident callsigns when
+counting readings with at least four non-space characters.
+
+Noise can change one letter into another in the picture. The same
+substitution rarely occurs in the audio-only reading. To estimate the
+probability that the whole line is correct, `line_probability` uses a
+logistic model with the original score and line length. For each extra
+read, it also uses the similarity to the original text, an exact match
+indicator, and the extra score if the texts agree.
+
+The fit used 2,435 generated validation lines and excluded both on-air
+pictures and the simulated card. After changing the readers, refit
+`LINE_WEIGHTS` with `training/textnet/fit_confidence.py`.
+
+### Results
+
+Each pair gives the previous and new counts, in that order. Only the
+callsign columns require confidence. The card line count requires an
+exact match.
+
+| Set | Pictures | Lines read | Correct callsigns | Wrong callsigns |
+|---|---:|---:|---:|---:|
+| On-air test | 125 | 200 → 228 of 290 | 80 → 97 of 140 | 2 → 3 |
+| On-air dev | 62 | 78 → 85 of 124 | 20 → 24 of 55 | 0 → 1 |
+| Simulated card with audio | 310 | 804 → 901 of 3,720 | 398 → 445 | 34 → 30 |
+
+Tuning excluded the test split. Scoring ran once on that split for this
+change and once for the previous models (see "On-air evaluation").
+
+For a comparison without audio, `training/textnet/offair_ids.py` checks
+for the sender's callsign in pictures from a public receive archive.
+The sender's digital ID supplies the reference callsign. Of 77 pictures,
+the previous models found the call in 41 and the new models in 43.
+Confident matches rose from 28 to 29. The sender may have left the call
+out of the picture, so these counts only support a comparison between
+models.
+
+On a desktop CPU, the two extra reads added about 0.05 s per picture.
+Total reading time averaged 0.81 s per picture over 12 pictures.
+
+All scores in this section use pictures from the earlier clean-up.
+They exclude the new power weighting described in
+[Decoder algorithm](decoder-algorithm.md).
 
 ## Phases
 

@@ -77,7 +77,9 @@ def _card() -> Image.Image:
 def test_stacked_letters_are_read_with_the_lines() -> None:
     reads = textnet.read_text(np.asarray(_card()))
     assert [(r.text, r.confident) for r in reads] == [("K3ABX", True), ("CQ SSTV", True)]
-    assert [r.text for r in textnet.read_text(np.asarray(_card()), stacked=False)] == ["CQ SSTV"]
+    # A lone letter of the column may be found, but is never shown.
+    lines = textnet.read_text(np.asarray(_card()), stacked=False)
+    assert [r.text for r in lines if r.shown] == ["CQ SSTV"]
 
 
 @needs_weights

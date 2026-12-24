@@ -44,7 +44,9 @@ from open_sstv.core.dsp_utils import sstv_bandpass
 from open_sstv.core.modes import MODE_TABLE, Mode
 from open_sstv.core.vis import detect_vis_afc
 from training.datagen.content import base_image
+from training.datagen.templates import render_onair
 from training.datagen.text import render_stacked, render_text
+from training.datagen.wordart import render_varied
 
 FS = 48_000          # rate of the delivered audio and labels
 GEN_FS = 16_000      # rate the transmitter and channel run at (see make_sample)
@@ -70,6 +72,12 @@ PROFILES = {
     # the picture (as "KG5JJ" down an on-air card's edge), with ordinary
     # lines beside them. Every mode and channel, as the default draw.
     "stacked": {"stacked": (1, 2)},
+    # ``--profile varied``: word art, blocks of touching lines, all sizes,
+    # faint and badly levelled pictures (``datagen.wordart``). Every mode and
+    # channel, as the default draw.
+    "varied": {"varied": True},
+    # ``--profile onair``: the layouts stations use most (``datagen.templates``).
+    "onair": {"onair": True},
 }
 _HF_ALIAS = {"robot_36": "Robot36", "martin_m1": "MartinM1", "martin_m2": "MartinM2",
              "scottie_s1": "ScottieS1", "scottie_s2": "ScottieS2"}
@@ -259,6 +267,10 @@ def make_sample(seed: int, *, with_text: bool = True, profile: str | None = None
     tp = prof.get("text")
     if not with_text:
         items = []
+    elif prof.get("varied"):
+        items = render_varied(img, rng)
+    elif prof.get("onair"):
+        items = render_onair(img, rng)
     elif tp:
         items = render_text(img, rng, n=rng.randint(*tp["n"]), min_px=int(size[1] * tp["px"][0]),
                             max_px=int(size[1] * tp["px"][1]), big=tp["big"])

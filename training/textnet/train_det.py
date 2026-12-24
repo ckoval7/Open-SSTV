@@ -92,8 +92,10 @@ def net_input(path: Path, img: np.ndarray, n_in: int, audio: bool) -> np.ndarray
 
 
 class Pictures(Dataset):
-    def __init__(self, its, train: bool, n_in: int = 4, drop_audio: float = 0.0) -> None:
+    def __init__(self, its, train: bool, n_in: int = 4, drop_audio: float = 0.0,
+                 drop_picture: float = 0.0) -> None:
         self.its, self.train, self.n_in, self.drop_audio = its, train, n_in, drop_audio
+        self.drop_picture = drop_picture
 
     def __len__(self) -> int:
         return len(self.its)
@@ -118,6 +120,8 @@ class Pictures(Dataset):
             x_in = np.concatenate([pic, np.pad(x_in[4:], [(0, 0)] + pad)]) if self.n_in > 4 else pic
             mask = np.pad(mask, [(0, CROP // S - mask.shape[0]), (0, CROP // S - mask.shape[1])])
             weight = np.pad(weight, [(0, CROP // S - weight.shape[0]), (0, CROP // S - weight.shape[1])])
+            if audio and x_in[-2:].any() and random.random() < self.drop_picture:
+                x_in[:4] = 0.0  # blind: find the text from the audio planes
         return torch.from_numpy(np.ascontiguousarray(x_in)), torch.from_numpy(mask), torch.from_numpy(weight), i
 
 
@@ -130,7 +134,7 @@ def iou(a, b) -> float:
 
 
 def evaluate(model, its, dev, n: int = 400, threshold: float = tn.DET_THRESHOLD,
-             audio: bool = True) -> dict:
+             audio: bool = True, blind: bool = False) -> dict:
     """Box recall and precision at IoU 0.5 (GT boxes in decoded rows only), and cell F1."""
     model.eval()
     hit = tot = pred = good = 0
@@ -139,6 +143,8 @@ def evaluate(model, its, dev, n: int = 400, threshold: float = tn.DET_THRESHOLD,
         for path, info in its[:n]:
             img = np.asarray(Image.open(path).convert("RGB"))
             x = net_input(path, img, model.d1.conv.in_channels, audio)
+            if blind:
+                x[:4] = 0.0
             p = torch.sigmoid(model(torch.from_numpy(x)[None].to(dev)))[0].cpu().numpy()
             mask, weight = target(info, img.shape[:2])
             pb = p > threshold
@@ -168,6 +174,8 @@ def main() -> None:
     ap.add_argument("--init", help="fine-tune these exported weights (.npz) instead of starting fresh")
     ap.add_argument("--audio", action="store_true", help="audio planes as extra input (``det_planes``)")
     ap.add_argument("--drop-audio", type=float, default=0.2, help="share of pictures trained without it")
+    ap.add_argument("--drop-picture", type=float, default=0.0,
+                    help="share of pictures with audio trained blind, their picture planes zeroed")
     a = ap.parse_args()
     torch.manual_seed(0)
     tr, va = items(a.train.split(",")), items(a.val.split(","))
@@ -179,7 +187,7 @@ def main() -> None:
     if a.init:
         load_npz(model, a.init)
     model = model.to(dev)
-    tl = DataLoader(Pictures(tr, True, n_in, a.drop_audio), batch_size=a.batch, shuffle=True, num_workers=a.workers,
+    tl = DataLoader(Pictures(tr, True, n_in, a.drop_audio, a.drop_picture), batch_size=a.batch, shuffle=True, num_workers=a.workers,
                     persistent_workers=True, drop_last=True)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=a.epochs * len(tl), pct_start=0.1)
@@ -208,6 +216,9 @@ def main() -> None:
         print(f"threshold {th}: {evaluate(model, va, dev, n=len(va), threshold=th)}", flush=True)
     if a.audio:
         print(f"without audio: {evaluate(model, va, dev, n=len(va), audio=False)}", flush=True)
+        heard = [it for it in va if planes(it[0]) is not None]
+        print(f"with audio, {len(heard)} pictures: {evaluate(model, heard, dev, n=len(heard))}", flush=True)
+        print(f"blind: {evaluate(model, heard, dev, n=len(heard), blind=True)}", flush=True)
     export(model, a.out)
     print(f"parity {parity(model, a.out):.2e}")
 

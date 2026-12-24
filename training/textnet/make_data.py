@@ -113,11 +113,11 @@ def _audio_cuts(planes, items: list[dict], shape: tuple[int, ...], dy: int) -> d
     return out
 
 
-def _gen(args: tuple[int, str, bool, str | None, bool, bool]) -> tuple[int, float, bool]:
+def _gen(args: tuple[int, str, bool, str | None, bool, bool, bool]) -> tuple[int, float, bool]:
     from open_sstv.core.deep_search import deep_search
     from training.datagen.sample import make_sample
 
-    seed, out, fast, profile, want_audio, keep = args
+    seed, out, fast, profile, want_audio, keep, planes_only = args
     t = time.time()
     d = make_sample(seed, profile=profile)
     pcm = np.clip(d["rx"] * 32767.0, -32768, 32767).astype(np.int16)
@@ -154,6 +154,10 @@ def _gen(args: tuple[int, str, bool, str | None, bool, bool]) -> tuple[int, floa
                 np.savez_compressed(Path(out) / f"{seed}.full.npz", pcm=pcm, fs=d["fs"], dy=dy,
                                     starts=reads.starts, scans=np.array(reads.scans),
                                     family=reads.family, snr=reads.snr, **planes.to_bytes())
+        if aud and planes_only and ncc >= 0.4:
+            moved = aud[0][0].shifted(img.shape[0], dy)
+            if moved.lo.shape[2] == img.shape[1]:
+                np.savez_compressed(Path(out) / f"{seed}.det.npz", **moved.to_bytes())
         ok = True
     (Path(out) / f"{seed}.json").write_text(json.dumps(info, default=float))
     return seed, time.time() - t, ok
@@ -166,17 +170,19 @@ def main() -> None:
     ap.add_argument("--count", type=int, default=1000)
     ap.add_argument("--jobs", type=int, default=22)
     ap.add_argument("--fast", action="store_true", help="VIS + tracker + one restore; deep search as fallback")
-    ap.add_argument("--profile", choices=["rgb_weak", "big_text", "stacked"],
+    ap.add_argument("--profile", choices=["rgb_weak", "big_text", "stacked", "varied", "onair"],
                     help="a narrower draw (``datagen.sample.PROFILES``)")
     ap.add_argument("--audio", action="store_true", help="also write the audio planes around the text")
     ap.add_argument("--keep", action="store_true", help="also write the audio and whole-picture planes")
+    ap.add_argument("--planes", action="store_true",
+                    help="with --audio, also write the whole picture's audio planes (<seed>.det.npz, about 1 MB)")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     seeds = [s for s in range(a.start, a.start + a.count) if not (out / f"{s}.json").exists()]
     t0, n_ok = time.time(), 0
     with ProcessPoolExecutor(a.jobs) as ex:
-        for i, (_, _, ok) in enumerate(ex.map(_gen, [(s, str(out), a.fast, a.profile, a.audio, a.keep) for s in seeds], chunksize=4), 1):
+        for i, (_, _, ok) in enumerate(ex.map(_gen, [(s, str(out), a.fast, a.profile, a.audio, a.keep, a.planes) for s in seeds], chunksize=4), 1):
             n_ok += ok
             if i % 200 == 0 or i == len(seeds):
                 print(f"{i}/{len(seeds)}: {i / (time.time() - t0):.2f}/s, {n_ok} decoded", flush=True)

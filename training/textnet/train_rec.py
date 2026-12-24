@@ -28,9 +28,11 @@ class Lines(Dataset):
     """Real lines first, then ``n_synth`` synthetic ones (``synth.synth_line``), new each epoch."""
 
     def __init__(self, d: dict, train: bool, n_synth: int = 0, n_in: int = 4,
-                 drop_audio: float = 0.0, errors: np.ndarray | None = None) -> None:
+                 drop_audio: float = 0.0, errors: np.ndarray | None = None,
+                 drop_picture: float = 0.0) -> None:
         self.d, self.train, self.n_synth, self.errors = d, train, n_synth, errors
         self.n_in, self.drop_audio = n_in, drop_audio
+        self.drop_picture = drop_picture  # 1.0 also applies when not training: a blind check
         self.n_real = len(d["texts"])
 
     def __len__(self) -> int:
@@ -48,6 +50,9 @@ class Lines(Dataset):
         if audio is not None and self.train and rng.random() < self.drop_audio:
             audio = None  # so the model still reads pictures that come without audio
         x = tn.fit_crop(data.jitter_crop(patch, box, rng, audio, self.errors), self.n_in)
+        if audio is not None and (self.drop_picture >= 1.0 or
+                                  (self.train and rng.random() < self.drop_picture)):
+            x[:4] = 0.0  # blind: the audio planes have to be enough
         return torch.from_numpy(x), torch.tensor(tn.encode_label(text), dtype=torch.long), i
 
 
@@ -147,6 +152,8 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--audio", action="store_true", help="audio planes as extra input (``ml.audio_planes``)")
     ap.add_argument("--drop-audio", type=float, default=0.2, help="share of audio lines trained without it")
+    ap.add_argument("--drop-picture", type=float, default=0.0,
+                    help="share of audio lines trained blind, the picture's planes zeroed")
     ap.add_argument("--box-errors", help="the finder's box errors (``train_edges``'s ``_errors.npy``)")
     ap.add_argument("--stacked", action="store_true",
                     help="train on stacked-letter strips (``data.stack_strips``)")
@@ -171,7 +178,7 @@ def main() -> None:
     if a.init:
         model.load_state_dict(widen_input(torch.load(a.init), n_in))
     errors = np.load(a.box_errors) if a.box_errors else None
-    tl = DataLoader(Lines(tr, True, a.synth, n_in, a.drop_audio, errors), batch_sampler=ByWidth(tr, a.batch, True, a.synth), collate_fn=collate,
+    tl = DataLoader(Lines(tr, True, a.synth, n_in, a.drop_audio, errors, a.drop_picture), batch_sampler=ByWidth(tr, a.batch, True, a.synth), collate_fn=collate,
                     num_workers=a.workers, persistent_workers=True)
     vl = DataLoader(Lines(va, False, 0, n_in), batch_sampler=ByWidth(va, 128, False), collate_fn=collate,
                     num_workers=4)
@@ -201,6 +208,13 @@ def main() -> None:
     model.load_state_dict(best[1])
     m = evaluate(model, vl, va, dev, beam=True)
     print(f"best (beam + grammar): {m}", flush=True)
+    if a.audio:
+        for name, d_in, drop in (("no audio", 4, 0.0), ("blind", n_in, 1.0)):
+            ds = Lines(va, False, 0, n_in, drop_picture=drop)
+            if d_in == 4:
+                ds.d = {**va, "audio": [None] * len(va["texts"])}
+            dl = DataLoader(ds, batch_sampler=ByWidth(va, 128, False), collate_fn=collate, num_workers=4)
+            print(f"{name}: {evaluate(model, dl, va, dev)}", flush=True)
     torch.save(model.state_dict(), str(a.out).replace(".npz", ".pt"))
     export(model, a.out, {"val_cer": round(m["cer"], 4), "val_exact": round(m["exact"], 4)})
     print(f"parity {parity(model, a.out):.2e}")
