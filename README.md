@@ -340,7 +340,6 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history. &nbsp;|&nbsp;
 - `open-sstv-encode` -- encode an image to an SSTV WAV file without the GUI.
 - `open-sstv-decode` -- decode one complete image from a WAV or FLAC file.
   Add `--deep` to save every image found, including partial images.
-  Use `--deep --no-denoise` to turn off the default noise reduction.
 - Both CLI tools work without Qt installed, for headless or scripted use (Raspberry
   Pi, CI pipelines, batch processing).
 

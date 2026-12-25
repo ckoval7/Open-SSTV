@@ -28,7 +28,7 @@ def _scan(wav: str) -> dict:
     from open_sstv.core.deep_search import deep_search
 
     x, fs = read_wav(wav)
-    imgs = deep_search(x, fs, denoise=False)
+    imgs = deep_search(x, fs)
     t, mode, build = parse_name(wav)
     out = {
         "wav": Path(wav).name,

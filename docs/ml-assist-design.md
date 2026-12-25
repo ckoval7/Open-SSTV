@@ -33,27 +33,25 @@ luma scan within a line.
 | Live reception in progress | Live pixels | Received rows only |
 | Completed live reception | Same live pixels | Aligned copy from retained audio when available |
 | **Decode Audio**, including file drops | Live pixel decoder | Smooth copy and audio planes when available |
-| `open-sstv-decode --deep` | Sharp restoration by default | Smooth copy and planes with `--read-text` |
-| `open-sstv-decode --deep --no-denoise` | Live pixel decoder | Same text inputs as with noise reduction |
+| `open-sstv-decode --deep` | Live pixel decoder | With `--read-text`, smooth copy and audio planes when available |
 
-**Steer line timing in Decode Audio** and the CLI option `--deep --steer` enable LineNet for
-file decoding. Both default to off. The separate restore after live reception requests
-steering independently.
+To refine line starts with LineNet, enable **Steer line timing in Decode Audio** or
+add `--steer` to `--deep`. Both options are off by default.
 
-`deep_search` returns a `DeepImage` for each picture. With `audio_planes=True`, the decoder
-retains the scan data for `smooth_picture` and computes audio features on the same grid.
-Missing rows in partial images stay black. `attach_reading` stores the planes and the
-optional `text_rgb` copy in the displayed image's PIL metadata for the text worker.
+For recordings, `deep_search` returns the live pixels in `DeepImage.image`. Missing rows
+are black. When text recognition is enabled and the model needs audio, the app and CLI
+pass `audio_planes=True`. The decoder computes audio features and a smoother copy
+(`DeepImage.text_rgb`) on the same line grid. `attach_reading` stores both in PIL
+metadata for the text worker. The smoother copy is never displayed or saved.
 
-For live pictures, `restored_copy` locates the VIS header in the retained audio, retries
-with weak-signal detection if needed, and refines the line grid. It calls `restore_image`
-with `steer=True` and `sharp=False` to match the smoother training pictures.
+After live reception, `restored_copy` searches the retained audio for a VIS header,
+retrying with weak-signal detection if needed. It refines the line grid and calls
+`restore_image` with `steer=True` regardless of the file decoding settings.
 
 Two decodes can differ in position. `best_shift` searches up to 16 rows and 4 columns in
 either direction for the highest luma correlation. The widths must match and the correlation
 must exceed 0.5. The worker adds the resulting offsets to the text boxes and clips them to
-the live image. If restoration or registration fails, it reads the original image. The
-smoother copy stays off the display.
+the live image. If restoration or registration fails, it reads the original image.
 
 ### Scan processing
 
@@ -63,11 +61,10 @@ local SNR the pixel estimate uses the angle of the sum of complex phase steps. A
 it uses the median frequency in the central 60% of the pixel. The estimates blend between 12
 and 20 dB.
 
-For RGB images with enough lines, vertical edges provide a reference for aligning the colour
-scans. Restoration can repair individual damaged scans and smooth noisy pixels with
-non-local means. The sharp CLI output uses a wider cutoff for RGB or luma and adds back part
-of the residual. The text models use the original cutoff. See [Image
-restoration](decoder-algorithm.md#image-restoration) for the sampling and noise estimates.
+For RGB images with at least 64 lines, `read_scans` estimates colour offsets from
+vertical edges. To prepare the text copy, `smooth_picture` repairs damaged RGB scans
+and applies non-local means smoothing. See [Image restoration](decoder-algorithm.md#image-restoration)
+for details on sampling and noise estimation.
 
 ## LineNet
 
@@ -363,7 +360,7 @@ The recorded LineNet run used 12,205 training transmissions and 767 usable valid
 examples. The fraction of lines within 0.25 ms of the dominant path rose from 72% with
 tracking alone to 92% with LineNet.
 
-The table gives the change in restored image PSNR with steering enabled on paired decodes.
+The table compares PSNR for the smoother text copy with and without steering on paired decodes.
 Positive values favour steering.
 
 | Track | Pairs | Mean change | Worst change |
@@ -410,6 +407,7 @@ over 12 pictures was 0.81 s.
 
 | Idea | Result |
 |---|---|
+| Restore the displayed image with a wider lowpass cutoff and up to half the grain added back | Thin strokes had more contrast than in the smoother text copy, and PSNR exceeded that of live reception. The result retained less grain than live reception. All displayed and saved images use the live pixel decoder. |
 | Retrain finder, edges, and both readers on about 45,000 sharp, live-style pictures with a wider audio lowpass | Both read 233 of 290 on-air lines. Sharp training gave 85 correct and 4 wrong confident calls, against 99 and 3 with smooth training. |
 | Combine votes from earlier and current readers | Card exact matches rose from 896 to 952. On-air matches fell from 233 to 227, with 94 correct and 4 wrong confident calls. |
 | Separate `text_regions` map | No model consumed it. Removed. |
@@ -553,6 +551,9 @@ relabelling.
 
 1. Set `HF_CORPUS` to the fixed corpus directory containing `manifest.json`.
    Generate the simulated card corpus and compare PSNR by preset.
+   In `training/bench.py`, `deep_restore` and `deep_steer` score the smoother text
+   copy when available and fall back to `DeepImage.image`. `deep_steer` also
+   enables LineNet timing correction.
 
    ```sh
    python -m training.bench make-text-corpus

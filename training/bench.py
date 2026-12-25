@@ -63,14 +63,15 @@ def _deadband(ms: float) -> None:
     linenet.DEADBAND_MS = ms
 
 
-def _deep(x, fs, denoise, steer=False):
+def _deep(x, fs, restore, steer=False):
+    """Deep search's picture, or with ``restore`` the smoother copy TextNet reads."""
     from open_sstv.core.deep_search import deep_search
 
-    imgs = deep_search(x, fs, denoise=denoise, steer=steer)
+    imgs = deep_search(x, fs, steer=steer, audio_planes=restore)
     if not imgs:
         return None
     best = max(imgs, key=lambda d: (d.complete, d.lines))
-    return best.image
+    return Image.fromarray(best.text_rgb) if best.text_rgb is not None else best.image
 
 
 VARIANTS = {

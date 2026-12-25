@@ -1102,7 +1102,7 @@ open-sstv-decode recording.wav -o out.png --deep
 - Supply a WAV or FLAC file. The decoder mixes multiple channels to mono. FLAC requires `soundfile`.
 - Use `-o` or `--output` to set the filename. The extension sets the image format. If you omit it, the decoder saves a PNG in the `Open-SSTV` folder under your Pictures directory.
 - Use `--deep` to save up to 16 images, including partial images and those without a VIS header. Missing rows are black. With `-o out.png`, you get `out.png` for a single image or `out_1.png`, `out_2.png`, and so on in time order for multiple images.
-- With `--deep`, noise reduction is on by default. It preserves fine detail and leaves some grain. In Martin and Scottie modes, it can also align colour channels and reconstruct a colour scan damaged by static. Use `--deep --no-denoise` to match the pixel processing in **Decode Audio** and live reception.
+- `--deep` uses the same pixel decoder as live reception.
 - Use `-q` or `--quiet` to suppress success messages.
 
 With `--deep`, each message lists the mode, the source (VIS or line sync), and the time of the first decoded sync pulse in seconds. A full image is marked `complete`. For a partial image, `lines 0–22 of 240` means the first 22 lines. Counting starts at zero and excludes the end index.

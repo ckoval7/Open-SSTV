@@ -166,8 +166,8 @@ def test_extent_of_noise_is_not_significant() -> None:
         assert ext is None or ext[2] < 6
 
 
-def test_denoise_brings_a_weak_image_closer_to_the_picture() -> None:
-    """Noise reduction is on by default; ``denoise=False`` gives the live decoder's pixels."""
+def test_the_text_readers_copy_is_closer_to_the_picture() -> None:
+    """The picture keeps its grain; only the copy TextNet reads is smoothed."""
     pcm, _ = _audio(Mode.MARTIN_M2)
     audio = _noisy(np.concatenate((_gap(2), pcm, _gap(2))), 3.0)
     clean = np.asarray(_picture(Mode.MARTIN_M2), dtype=float)
@@ -175,12 +175,23 @@ def test_denoise_brings_a_weak_image_closer_to_the_picture() -> None:
     def error(rgb: object) -> float:
         return float(np.mean(np.abs(np.asarray(rgb, dtype=float) - clean)))
 
-    (shown,) = deep_search(audio, FS, audio_planes=True)
-    (live,) = deep_search(audio, FS, denoise=False)
-    assert shown.complete and live.complete
-    # The picture shown keeps grain for sharpness; the text reader's copy doesn't.
-    assert error(shown.text_rgb) < 0.7 * error(live.image)
-    assert error(shown.image) < error(live.image)
+    (img,) = deep_search(audio, FS, audio_planes=True)
+    assert img.complete
+    assert error(img.text_rgb) < 0.7 * error(img.image)
+
+
+def test_images_are_drawn_like_live_reception() -> None:
+    from open_sstv.core.decoder import decode_wav  # noqa: PLC0415
+
+    pcm, _ = _audio(Mode.MARTIN_M2)
+    audio = _noisy(np.concatenate((_gap(2), pcm, _gap(2))), 10.0)
+    (img,) = deep_search(audio, FS)
+    live = decode_wav(audio, FS)
+    assert live is not None
+    a, b = (np.asarray(i, dtype=float) for i in (img.image, live.image))
+    clean = np.asarray(_picture(Mode.MARTIN_M2), dtype=float)
+    # The same noise in the same pixels, not just a similar picture.
+    assert np.abs(a - b).mean() < 0.2 * np.abs(b - clean).mean()
 
 
 def test_station_ids_after_an_image() -> None:
@@ -196,20 +207,18 @@ def test_station_ids_after_an_image() -> None:
     assert deep_search(_noisy(x, 10.0), FS, station_ids=False)[0].station_ids == ()
 
 
-def test_live_style_images_still_carry_the_text_readers_copy() -> None:
-    """``denoise=False`` changes the picture shown, not what TextNet reads."""
+def test_audio_planes_come_with_the_text_readers_copy() -> None:
+    """Asking for them leaves the picture itself unchanged."""
     pcm, _ = _audio(Mode.MARTIN_M2)
     audio = _noisy(np.concatenate((_gap(2), pcm, _gap(2))), 6.0)
-    (plain,) = deep_search(audio, FS, denoise=False)
-    (live,) = deep_search(audio, FS, denoise=False, audio_planes=True)
-    (cleaned,) = deep_search(audio, FS, audio_planes=True)
-    assert np.array_equal(np.asarray(live.image), np.asarray(plain.image))
-    assert live.audio is not None and live.text_rgb is not None
-    assert np.array_equal(live.text_rgb, cleaned.text_rgb)
-    assert plain.text_rgb is None
+    (plain,) = deep_search(audio, FS)
+    (full,) = deep_search(audio, FS, audio_planes=True)
+    assert np.array_equal(np.asarray(full.image), np.asarray(plain.image))
+    assert full.audio is not None and full.text_rgb is not None
+    assert plain.audio is None and plain.text_rgb is None
 
 
-def test_steering_moves_the_lines_of_live_style_images(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_steering_moves_the_lines(monkeypatch: pytest.MonkeyPatch) -> None:
     from open_sstv.core import restore  # noqa: PLC0415
 
     pcm, _ = _audio(Mode.MARTIN_M2)
@@ -217,6 +226,6 @@ def test_steering_moves_the_lines_of_live_style_images(monkeypatch: pytest.Monke
     pixel = MODE_TABLE[Mode.MARTIN_M2].line_time_ms / 1000.0 * FS / 990.0
     monkeypatch.setattr(restore, "_steer_starts",
                         lambda audio, fs, spec, starts, *rest: starts + 40 * pixel)
-    (plain,) = deep_search(audio, FS, denoise=False)
-    (moved,) = deep_search(audio, FS, denoise=False, steer=True)
+    (plain,) = deep_search(audio, FS)
+    (moved,) = deep_search(audio, FS, steer=True)
     assert np.abs(np.asarray(moved.image, float) - np.asarray(plain.image, float)).mean() > 2.0

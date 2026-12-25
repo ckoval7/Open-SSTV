@@ -80,8 +80,7 @@ def _fast(x: np.ndarray, fs: int, mode: str, audio: list | None = None) -> np.nd
     spec = MODE_TABLE[Mode(mode)]
     starts = _line_grid(spec, f, fs, vis.end, vis.offset_hz, refine=True)
     reads: list = []
-    img = restore_image(x, fs, spec, list(starts), vis.offset_hz, vis.snr_db, steer=True, reads=reads,
-                        sharp=False)
+    img = restore_image(x, fs, spec, list(starts), vis.offset_hz, vis.snr_db, steer=True, reads=reads)
     if img is not None and audio is not None and reads:
         from open_sstv.ml.audio_planes import audio_planes
 
@@ -119,7 +118,7 @@ def _gen(args: tuple[int, str, bool, str | None, bool, bool, bool]) -> tuple[int
     dec = _fast(x, d["fs"], meta["mode"], aud) if fast else None
     how = "fast" if dec is not None else "deep"
     if dec is None:
-        imgs = deep_search(x, d["fs"], denoise=True, steer=True, audio_planes=True)
+        imgs = deep_search(x, d["fs"], steer=True, audio_planes=True)
         if imgs:
             best = max(imgs, key=lambda r: (r.complete, r.lines))
             # The smoother copy, as the app gives the reader and ``_fast`` draws.

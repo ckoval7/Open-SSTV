@@ -92,34 +92,9 @@ def test_restoration_beats_the_live_decoder(mode: Mode, snr_db: float) -> None:
     noisy = _noisy(audio, snr_db)
     live = _psnr(_live(noisy, mode, grid, snr_db), pic)
     spec = MODE_TABLE[mode]
-    smooth = restore_image(noisy, FS, spec, grid, 0.0, snr_db, sharp=False)
-    sharp = restore_image(noisy, FS, spec, grid, 0.0, snr_db)
-    assert smooth is not None and sharp is not None
+    smooth = restore_image(noisy, FS, spec, grid, 0.0, snr_db)
+    assert smooth is not None
     assert _psnr(smooth, pic) > live + 2.0
-    # The picture shown trades some of that for sharpness (next test).
-    assert _psnr(sharp, pic) > live + 1.0
-
-
-def _stroke_contrast(rgb: np.ndarray, pic: np.ndarray) -> float:
-    """How much of the lettering's left-to-right contrast is left (1 is all)."""
-    a, b = (x[104:152].astype(float) - x[104:152].mean(axis=1, keepdims=True) for x in (rgb, pic))
-    return float((a * b).sum() / (b * b).sum())
-
-
-@pytest.mark.parametrize("mode", [Mode.MARTIN_M2, Mode.SCOTTIE_S2, Mode.ROBOT_36])
-def test_thin_coloured_strokes_stay_apart(mode: Mode) -> None:
-    """Red strokes two pixels wide on black are at least as distinct as in the live picture."""
-    spec = MODE_TABLE[mode]
-    pic = _picture(mode)
-    pic[100:156] = 0
-    pic[104:152, 20:300][:, np.arange(280) % 6 < 2] = (255, 20, 90)
-    pcm = encode(Image.fromarray(pic), mode, sample_rate=FS).astype(np.float64) / 32768.0
-    noisy, grid = _noisy(pcm, 6.0), _signal(mode)[1]
-    smooth = restore_image(noisy, FS, spec, grid, 0.0, 6.0, sharp=False)
-    sharp = restore_image(noisy, FS, spec, grid, 0.0, 6.0)
-    assert smooth is not None and sharp is not None
-    assert _stroke_contrast(sharp, pic) > 1.15 * _stroke_contrast(smooth, pic)
-    assert _stroke_contrast(sharp, pic) > _stroke_contrast(_live(noisy, mode, grid, 6.0), pic)
 
 
 @pytest.mark.parametrize("snr_db", [10.0, 0.0])
@@ -156,9 +131,8 @@ def test_burst_lines_are_rebuilt_from_their_neighbours() -> None:
     for k in hit:
         n = int(spec.line_time_ms / 1000.0 * FS)
         noisy[grid[k] : grid[k] + n] += rng.normal(0.0, 0.3, n)
-    restored = restore_image(noisy, FS, spec, grid, 0.0, 20.0, sharp=False)
-    shown = restore_image(noisy, FS, spec, grid, 0.0, 20.0)
-    assert restored is not None and shown is not None
+    restored = restore_image(noisy, FS, spec, grid, 0.0, 20.0)
+    assert restored is not None
     rows = list(hit)
     live = _live(noisy, mode, grid, 20.0)
     # 6 dB under the stronger smoothing used before; the lighter, texture-
@@ -167,8 +141,6 @@ def test_burst_lines_are_rebuilt_from_their_neighbours() -> None:
     got = _psnr(restored[rows], pic[rows])
     assert got > 27.0
     assert got > _psnr(live[rows], pic[rows]) + 3.2
-    # Burst lines get little grain back in the sharper picture that is shown.
-    assert _psnr(shown[rows], pic[rows]) > got - 2.0
 
 
 def test_cancel_returns_none() -> None:

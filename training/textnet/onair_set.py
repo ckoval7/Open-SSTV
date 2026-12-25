@@ -38,7 +38,7 @@ def _decode(wav: str) -> list[dict]:
     rows = []
     try:
         x, fs = read_wav(wav)
-        for i, r in enumerate(deep_search(x, fs, denoise=True, steer=True, audio_planes=True)):
+        for i, r in enumerate(deep_search(x, fs, steer=True, audio_planes=True)):
             name = f"{Path(wav).stem}__{i}"
             rgb = r.image if r.text_rgb is None else r.text_rgb  # what TextNet reads
             Image.fromarray(np.asarray(rgb)[..., :3]).save(DECODED / f"{name}.png")

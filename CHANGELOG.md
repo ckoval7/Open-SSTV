@@ -16,19 +16,14 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Drop one file at a time.
 - **Decode every image in a recording.** On the RX panel, choose
   **Decode Audio** to add images from a WAV or FLAC file to the gallery.
-  The app uses the same pixel processing as live reception.
   To save the images, run `open-sstv-decode in.wav -o out.png --deep`.
-  Both searches include partial images and images without a VIS header.
+  The app and CLI use the live pixel decoder. Both searches include
+  partial images and images without a VIS header.
   In tests without headers, deep search recovered images at about 3 dB
   lower SNR in a 2500 Hz bandwidth. It identified all 22 modes and
   recovered at least 90 % of the lines in each of 88 trials at 0 and
   −6 dB. On air, it separated a 22-line false start from a full image
   and decoded two overlapping transmissions.
-- `open-sstv-decode --deep` reduces noise by default. Some grain remains
-  to preserve fine detail, such as thin coloured letters in Martin M2.
-  In Martin and Scottie modes, noise reduction can also align colour
-  channels and reconstruct a colour scan damaged by static.
-  Use `--deep --no-denoise` for the same pixel processing as live reception.
 - **Automatic frequency correction (AFC) for SSB.** Signals up to about
   ±170 Hz off frequency decode as well as signals tuned exactly. Without
   AFC, even a 60 Hz error in either direction affects color and brightness.

@@ -246,12 +246,6 @@ def test_cli_deep_rejects_silence(tmp_path: Path) -> None:
     assert decode_main([str(wav), "--deep", "-o", str(tmp_path / "o.png")]) == 1
 
 
-def test_cli_deep_no_denoise(robot36_wav: Path, tmp_path: Path) -> None:
-    out = tmp_path / "raw.png"
-    assert decode_main([str(robot36_wav), "-o", str(out), "--deep", "--no-denoise", "-q"]) == 0
-    assert Image.open(out).size == (320, 240)
-
-
 def test_cli_reports_a_station_id(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """An FSK ID after the picture is printed, with ``--deep`` and without."""
     from open_sstv.core.encoder import encode
@@ -315,7 +309,7 @@ def test_cli_steer_reaches_deep_search(
 ) -> None:
     seen: list = []
     monkeypatch.setattr("open_sstv.core.deep_search.deep_search",
-                        lambda x, fs, denoise=True, steer=False, audio_planes=False:
+                        lambda x, fs, steer=False, audio_planes=False:
                         seen.append(steer) or [])
     decode_main([str(robot36_wav), "--deep", "--steer", "-o", str(tmp_path / "o.png")])
     assert seen == [True]

@@ -207,7 +207,7 @@ def restored_copy(audio: NDArray, fs: int, mode: object, image: object) -> Resto
     """Align a smoother copy of a live picture for the text models.
 
     Decode mono ``audio`` at ``fs`` Hz in the supplied SSTV ``mode`` with
-    ``restore_image(sharp=False)``, as in training. Return the undisplayed
+    ``restore_image``, as in training. Return the undisplayed
     copy, audio planes, and offsets from the PIL ``image``, or ``None`` for
     short audio, an unknown mode, or failed detection, decoding, or alignment.
     """
@@ -228,7 +228,7 @@ def restored_copy(audio: NDArray, fs: int, mode: object, image: object) -> Resto
     starts = _line_grid(spec, f, fs, vis.end, vis.offset_hz, refine=True)
     reads: list = []
     rgb = restore_image(x, fs, spec, list(starts), vis.offset_hz, vis.snr_db,
-                        steer=True, reads=reads, sharp=False)
+                        steer=True, reads=reads)
     if rgb is None or not reads:
         return None
     live = np.asarray(image.convert("L"), dtype=np.float64)  # type: ignore[attr-defined]

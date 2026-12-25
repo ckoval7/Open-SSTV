@@ -7,8 +7,8 @@ the decoded pixels, timing, and signal measurements.
 
 Public API
 ----------
-deep_search(samples, fs, *, cancel=None, denoise=True, steer=False,
-            station_ids=True, audio_planes=False) -> list[DeepImage]
+deep_search(samples, fs, *, cancel=None, steer=False, station_ids=True,
+            audio_planes=False) -> list[DeepImage]
 DeepImage
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ from open_sstv.core.decoder import _PIXEL_DECODERS, _sanitize_audio
 from open_sstv.core.demod import baseband_frequency, demod_bandwidth_for_snr
 from open_sstv.core.dsp_utils import sstv_bandpass as _bandpass
 from open_sstv.core.modes import MODE_TABLE, Mode, ModeSpec, mode_from_vis
-from open_sstv.core.restore import ScanReads, read_scans, restore_image, smooth_picture
+from open_sstv.core.restore import ScanReads, read_scans, smooth_picture
 from open_sstv.core.station_id import StationId, find_station_ids
 from open_sstv.core.sync import line0_sync_hint
 from open_sstv.core.sync_detect import MIN_LINES, detect_line_sync
@@ -142,7 +142,6 @@ def deep_search(
     fs: int,
     *,
     cancel: threading.Event | None = None,
-    denoise: bool = True,
     steer: bool = False,
     station_ids: bool = True,
     audio_planes: bool = False,
@@ -151,9 +150,8 @@ def deep_search(
 
     Pass mono ``samples`` as a one-dimensional array and ``fs`` in Hz.
     Set the optional ``cancel`` event to stop after the current search
-    step and keep any results. With ``denoise`` (the default), each image
-    is decoded with ``restore.restore_image``; without it, with the live
-    decoder's pixel path. ``steer`` lets LineNet move line starts before
+    step and keep any results. Images are drawn with the live decoder's
+    pixel path. ``steer`` lets LineNet move line starts before
     the pixels are read. With ``station_ids`` (the default),
     the FSK and CW IDs after each image are read into
     ``DeepImage.station_ids``, and their audio is not searched for
@@ -190,7 +188,7 @@ def deep_search(
         later = [h for h in headers[i + 1 :] if MODE_TABLE[h.mode] in timing]
         if later:
             limit = max(vis.end, later[0].end - int(_VIS_S * fs))
-        got = _from_vis(arr, fs, vis, limit, denoise, cancelled, steer, audio_planes)
+        got = _from_vis(arr, fs, vis, limit, cancelled, steer, audio_planes)
         if got is not None:
             found.append(got[0])
             covered.append(got[1])
@@ -210,7 +208,7 @@ def deep_search(
         lo, hi = gaps.pop(0)
         if hi - lo < min_gap:
             continue
-        got = _from_sync(arr, filtered, fs, lo, hi, cancelled, denoise, steer, audio_planes)
+        got = _from_sync(arr, filtered, fs, lo, hi, cancelled, steer, audio_planes)
         if got is None:
             continue
         ilo, ihi = got[1]
@@ -359,7 +357,6 @@ def _render(
     first_row: int,
     offset_hz: float,
     snr_db: float,
-    denoise: bool,
     cancelled: Callable[[], bool],
     steer: bool = False,
     planes: bool = False,
@@ -369,9 +366,8 @@ def _render(
     ``audio`` contains mono samples at ``fs`` Hz. ``starts`` gives sample
     indices for successive lines of ``spec`` from zero-based ``first_row``.
     ``offset_hz`` is the tuning offset in Hz and ``snr_db`` the SNR in a
-    2500 Hz bandwidth in dB. ``denoise`` selects ``restore_image`` over
-    the live decoder's pixel path; ``steer`` lets LineNet move the line
-    starts for either. Return the frame and, with ``planes``, its audio planes
+    2500 Hz bandwidth in dB. ``steer`` lets LineNet move the line starts.
+    Return the frame and, with ``planes``, its audio planes
     (``ml.audio_planes``) and its smoother copy for TextNet on the frame's
     grid, else ``None`` for both.
     Return ``None`` if decoding fails, is cancelled, or the mode has no
@@ -385,39 +381,28 @@ def _render(
         frame[top : top + rgb.shape[0]] = rgb[: frame.shape[0] - top]
         return frame
 
+    decoder = _PIXEL_DECODERS.get(spec.name)
+    if decoder is None:
+        return None
     got: ScanReads | None = None
-    if denoise:
-        reads: list[ScanReads] = []
-        pixels = restore_image(
-            audio, fs, spec, starts, offset_hz, snr_db, cancel=cancelled, steer=steer,
-            reads=reads,
-        )
-        if pixels is None:
-            return None
-        got = reads[0]
-        image = framed(pixels)
-    else:
-        decoder = _PIXEL_DECODERS.get(spec.name)
-        if decoder is None:
-            return None
-        if planes or steer:
-            got = read_scans(audio, fs, spec, starts, offset_hz, snr_db, steer=steer)
-        if steer and got is not None:
-            starts = [int(round(s)) for s in got.starts]
-        inst = baseband_frequency(
-            audio,
-            fs,
-            bandwidth_hz=demod_bandwidth_for_snr(snr_db, spec),
-            offset_hz=offset_hz,
-        )
-        full = [_NO_LINE] * spec.height
-        full[first_row : first_row + len(starts)] = starts
-        decoded = decoder(inst, fs, spec, full)
-        if decoded is None:
-            return None
-        image = np.array(decoded)
-        image[:top] = 0
-        image[top + len(starts) * rows :] = 0
+    if planes or steer:
+        got = read_scans(audio, fs, spec, starts, offset_hz, snr_db, steer=steer)
+    if steer and got is not None:
+        starts = [int(round(s)) for s in got.starts]
+    inst = baseband_frequency(
+        audio,
+        fs,
+        bandwidth_hz=demod_bandwidth_for_snr(snr_db, spec),
+        offset_hz=offset_hz,
+    )
+    full = [_NO_LINE] * spec.height
+    full[first_row : first_row + len(starts)] = starts
+    decoded = decoder(inst, fs, spec, full)
+    if decoded is None:
+        return None
+    image = np.array(decoded)
+    image[:top] = 0
+    image[top + len(starts) * rows :] = 0
 
     if not planes or got is None:
         return Image.fromarray(image), None, None
@@ -481,17 +466,16 @@ def _from_vis(
     fs: int,
     vis: _Vis,
     limit: int,
-    denoise: bool,
     cancelled: Callable[[], bool],
     steer: bool = False,
     planes: bool = False,
 ) -> tuple[DeepImage, tuple[int, int]] | None:
     """Decode the image after header ``vis`` in mono samples ``arr`` at ``fs`` Hz.
 
-    ``limit`` is the exclusive sample limit for line starts. ``denoise``,
-    ``cancelled``, ``steer`` and ``planes`` are passed to ``_render``. Return the
-    image and its half-open sample range, or ``None`` for insufficient
-    sync or a failed decode.
+    ``limit`` is the exclusive sample limit for line starts. ``cancelled``,
+    ``steer`` and ``planes`` are passed to ``_render``. Return the image and
+    its half-open sample range, or ``None`` for insufficient sync or a failed
+    decode.
     """
     spec = MODE_TABLE[vis.mode]
     line = spec.line_time_ms / 1000.0 * fs
@@ -504,7 +488,7 @@ def _from_vis(
         return None
     starts = starts[: ext[1]]
     got = _render(
-        audio, fs, spec, starts, 0, vis.offset_hz, vis.snr_db, denoise, cancelled, steer, planes
+        audio, fs, spec, starts, 0, vis.offset_hz, vis.snr_db, cancelled, steer, planes
     )
     if got is None:
         return None
@@ -537,14 +521,13 @@ def _from_sync(
     lo: int,
     hi: int,
     cancelled: Callable[[], bool],
-    denoise: bool,
     steer: bool = False,
     planes: bool = False,
 ) -> tuple[DeepImage, tuple[int, int]] | None:
     """Decode one image by line sync in the sample interval ``[lo, hi)``.
 
     Pass mono samples ``arr`` and their bandpassed copy ``filtered`` at
-    ``fs`` Hz. ``denoise``, ``steer`` and ``planes`` are passed to ``_render``. Return the image and
+    ``fs`` Hz. ``steer`` and ``planes`` are passed to ``_render``. Return the image and
     its half-open sample range, or ``None`` if ``cancelled()`` stops the
     search or no image decodes.
     """
@@ -606,7 +589,7 @@ def _from_sync(
     if not starts:
         return None
     got = _render(
-        audio, fs, spec, starts, first_row, lock.offset_hz, lock.snr_db, denoise, cancelled,
+        audio, fs, spec, starts, first_row, lock.offset_hz, lock.snr_db, cancelled,
         steer, planes,
     )
     if got is None:

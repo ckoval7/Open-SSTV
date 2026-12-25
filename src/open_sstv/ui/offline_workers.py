@@ -155,10 +155,7 @@ class OfflineDecodeWorker(QObject):
             from open_sstv.ml.textnet import wants_audio  # noqa: PLC0415
 
             planes = wants_audio()
-        # Drawn like live reception: the clean-up blurs what it smooths.
-        found = deep_search(
-            samples, fs, denoise=False, steer=self._steer, audio_planes=planes
-        )
+        found = deep_search(samples, fs, steer=self._steer, audio_planes=planes)
         if not found:
             self.error.emit("No SSTV image found in file.")
             return

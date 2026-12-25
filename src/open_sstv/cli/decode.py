@@ -8,7 +8,7 @@ Usage::
 
 The default search returns one complete image. Use ``--deep`` to
 include partial images and search the entire file for VIS headers
-and line sync, with noise reduction (``--no-denoise`` turns it off).
+and line sync.
 Multiple images get numbered filenames (``out_1.png``, ``out_2.png``, ...).
 Use ``--quiet`` to suppress success messages.
 
@@ -68,14 +68,6 @@ def _build_parser() -> argparse.ArgumentParser:
             "Decode all images in the recording, including partial images "
             "and those without a VIS header. Number the output files if "
             "more than one image is found."
-        ),
-    )
-    parser.add_argument(
-        "--no-denoise",
-        action="store_true",
-        help=(
-            "With --deep, skip noise reduction and decode pixels as the "
-            "live decoder does."
         ),
     )
     parser.add_argument(
@@ -239,8 +231,7 @@ def _main_deep(args: argparse.Namespace, samples: np.ndarray, fs: int) -> int:
         from open_sstv.ml.textnet import wants_audio  # noqa: PLC0415
 
         planes = wants_audio()
-    found = deep_search(samples, fs, denoise=not args.no_denoise, steer=args.steer,
-                        audio_planes=planes)
+    found = deep_search(samples, fs, steer=args.steer, audio_planes=planes)
     if not found:
         print("sstv-app-decode: no SSTV image found", file=sys.stderr)
         _print_fsk_scan(samples, fs, args.quiet)

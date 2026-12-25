@@ -284,24 +284,21 @@ sync line spans two display rows in PD modes.
 
 ### Image restoration
 
-For **Decode Audio** and files dropped on the RX panel, the app calls
-``deep_search`` with ``denoise=False``. It uses the live decoder to
-convert samples to pixels without noise reduction. If you enable
-**Steer line timing in Decode Audio** (off by default), LineNet adjusts
-the line starts before pixel decoding.
+The app and ``open-sstv-decode --deep`` use the live pixel decoder for
+recordings. To adjust line starts with LineNet before decoding, enable
+**Steer line timing in Decode Audio** or add ``--steer`` on the command
+line. Both options are off by default.
 
-On the command line, ``open-sstv-decode --deep`` applies the restoration
-steps below by default. Use ``--deep --no-denoise`` to keep the full
-search and decode pixels as in live reception.
+Restoration produces a smoother copy for text recognition only. The app
+and CLI never display or save it. For recordings, ``deep_search`` creates
+``DeepImage.text_rgb`` when text recognition requires audio planes.
+On the command line, this requires ``--read-text``. After live reception,
+``restored_copy`` uses the retained audio to prepare the text copy.
 
 1. Measure SNR across the image’s sync pulses. If the measurement fails,
    use the SNR from the header or sync lock, then fall back to 0 dB.
-2. Demodulate at the live lowpass cutoff for line timing and text
-   recognition. For the restored CLI image, demodulate again at a higher
-   cutoff. Multiply the live cutoff by 1.6 for pixels up to 0.23 ms
-   (Martin M2) and by 1.25 for pixels of 0.46 ms or longer (Martin M1).
-   Interpolate linearly between those durations and cap the cutoff at
-   1900 Hz. For Robot 36 and PD, use the second pass only for luma.
+2. Demodulate at the live decoder’s lowpass cutoff. If steering is
+   enabled, use median pixel samples to refine the line starts.
 3. Add `10 log10(pixel power / mean image power)` to the image SNR in dB
    to estimate local SNR. At 12 dB or below, sum the complex phase steps
    over the whole pixel before taking the angle. This gives weak samples
@@ -313,9 +310,9 @@ search and decode pixels as in live reception.
 4. For RGB images with at least 64 lines, estimate colour offsets from
    vertical edges at the live cutoff. Correct offsets of at least a
    quarter pixel when the correlation peak passes the alignment check.
-   Use the adjusted timing for both outputs. In images with at least
-   five lines, reconstruct damaged colour scans from nearby rows of
-   the same colour.
+   Read the scans again at the corrected times. With at least five
+   lines, reconstruct damaged colour scans from nearby rows of the
+   same colour.
 5. Smooth luma and colour differences with non-local means. Separate
    the RGB channels with an orthonormal transform. For Robot 36 and PD,
    use Y, Cr, and Cb directly. Apply more smoothing to colour than to
@@ -326,33 +323,9 @@ search and decode pixels as in live reception.
    row variance by the resulting per-pixel factors.
 6. Apply a horizontal unsharp mask to luma edges above the noise level.
    Replace isolated colour specks with the local median and compensate
-   for colour loss during smoothing. For the restored CLI image, add back
-   half the difference between the unsmoothed and smoothed values.
-   Reduce that fraction in rows with above-median noise and at pixels
-   affected by fading. In Robot 36 and PD, add detail back to
-   luma only.
+   for colour loss during smoothing.
 7. Convert any remaining Y, Cr, and Cb planes to RGB and clip each
    RGB channel to the black-to-white range.
-
-LineNet uses median samples from the first pass. When text recognition
-requires audio planes, `smooth_picture` produces a separate copy
-(`DeepImage.text_rgb`) from the original scans, even with `denoise=False`.
-This copy includes colour alignment and scan repair in RGB modes.
-On 124 lines recorded on air, text recognition succeeded on 87 lines
-with the smoother copy and 77 with the restored CLI image.
-
-In 54 simulations with fading at 5, 10, and 16 dB SNR, thin coloured
-strokes retained more contrast in the restored CLI image. A value of 1
-means the contrast matched the source. From the smoother copy to the
-restored CLI image, contrast rose from 0.17 to 0.31 in Martin M2, 0.32 to
-0.45 in Scottie S2, 0.15 to 0.24 in Robot 36, 0.22 to 0.28 in PD 120,
-0.41 to 0.47 in Martin M1, and 0.40 to 0.43 in Scottie S1.
-
-Grain contributes to pixel error, so peak signal-to-noise ratio (PSNR)
-over the whole image fell by 0.8–1.7 dB compared with the smoother copy.
-On synthetic images at 0 and 15 dB SNR, the unit tests require the
-restored CLI image to exceed live PSNR by more than 1 dB in Robot 36,
-Martin M1, and PD 50.
 
 The table compares live decoding with the smoother copy under white
 noise with exact line timing. Both PSNR columns use the source image

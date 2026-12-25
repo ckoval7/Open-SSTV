@@ -48,7 +48,7 @@ def _decode(args: tuple[str, str, bool]) -> str:
 
     wav, out, audio = args
     x, fs = read_wav(wav)
-    imgs = deep_search(x, fs, denoise=True, steer=True, audio_planes=audio)
+    imgs = deep_search(x, fs, steer=True, audio_planes=True)
     if imgs:
         best = max(imgs, key=lambda r: (r.complete, r.lines))
         rgb = best.image if best.text_rgb is None else best.text_rgb
