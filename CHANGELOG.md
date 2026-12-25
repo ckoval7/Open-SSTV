@@ -62,33 +62,32 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Closely spaced lines, such as a callsign above a signal report, can
   now appear in separate boxes. The boxes fit the letters more closely
   and leave out shadows. After reception, Open-SSTV retries unclear
-  lines with different crops and applies a higher confidence threshold
-  to replacement readings.
+  lines with different crops. Open-SSTV lowers borderline scores for
+  replacement readings before checking agreement with the audio.
 - **Text on received images.** Open-SSTV reads a wider range of fonts,
   sizes, and lettering styles and uses the picture and recorded audio
-  together to find text and assess confidence in each line. On saved
-  on-air recordings, Open-SSTV read 228 of 290 lines correctly (up from
-  200) and correctly identified 97 of 140 callsigns with confidence (up from
-  80), with 3 confident misreads (up from 2).
+  together to find text and estimate how likely each line is to be correct.
+  On the on-air test set, Open-SSTV read 233 of 290 lines correctly
+  and identified 99 of 140 callsigns correctly with confidence, with
+  3 confident misreads.
   Confident lines appear in boxes on the preview, in the list below it,
   and in the gallery. Saved images stay unchanged.
   Open-SSTV fills an empty Callsign field in the Log QSO dialog with the
   call after "DE" or the only call besides yours. A station ID can
   replace an automatic entry. Any call you type takes precedence.
-  Click a callsign on the preview,
-  or in the list under it, to put it in ToCall. A station ID confirms only
-  its own callsign, not the rest of a line read without confidence.
+  Click a callsign on the preview or in the list below it to copy it
+  to **ToCall**. If a station ID confirms a call in an unclear line,
+  Open-SSTV can show the call alone.
   For live images and recordings, text recognition uses a separate,
   smoother copy and the audio. After live reception, the app creates
   this copy in the background and outlines text on the original preview.
   The text may take a few extra seconds to appear.
   Check the callsign before saving. To turn off text recognition, clear
   **Read text on received images** (Settings → Audio → Receive).
-  Even in heavy noise, Open-SSTV marks a callsign as confident if it
-  matches yours, a logbook entry, or a station heard recently, and a
-  recently heard callsign can correct one uncertain character. On test
-  recordings of stations in the logbook, this roughly doubled the number
-  of confident callsign reads without adding any misreads.
+  At a line score of 0.6 or higher, an exact match with your callsign,
+  a logged call, or a recently heard call can confirm a reading. Your
+  callsign and recently heard calls can also correct a doubtful character
+  when the alternative scores close to the original.
   After retraining on large letters in heavy noise, the reader identified
   about 10% more callsigns on test recordings at a similar misread rate.
   `open-sstv-decode --read-text` prints the lines it reads.

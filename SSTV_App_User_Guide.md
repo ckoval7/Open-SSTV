@@ -380,11 +380,11 @@ column. The letters must be upright. Sideways text isn't supported.
 - An amber outline means the reader marked doubtful characters with
   `?`. On a weak signal, you might see `DE KA?R?` for "De KA0RG".
 
-For a less confident line to appear, the reader must be sure of at least
-four characters and at least 60% of the line, excluding spaces. Lines
-shorter than four characters stay hidden because the reader can mistake
-small marks for "73". A station ID confirms only its own callsign. If
-the rest of the line is doubtful, you may see the callsign alone.
+For a doubtful line to appear, at least four non-space characters
+must be clear, and they must account for at least 60% of the non-space
+characters. A station ID, your own callsign, a logged call, or a
+recently heard call can confirm a shorter call. If the rest of the
+line is unclear, you may see only the callsign.
 
 If you click `KA?R?`, **ToCall** stays outlined in amber until you replace
 both question marks. Check it before you transmit if your template puts

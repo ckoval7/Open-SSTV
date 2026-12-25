@@ -123,17 +123,16 @@ refresh in the User Guide.
 
 ## RX-side callsign auto-detection (FSKID / CW ID)
 
-Captured 2026-05-28 during v0.4 (logbook) planning, when it was deferred.
-Receive-side reading of both IDs is now implemented (`core/fskid.py`,
-`core/cwid.py`, `core/station_id.py`; design and results in
-`docs/ml-assist-design.md`, "Phase 4.5"). After a complete image the
-receiver listens up to 20 s for an FSK ID and a CW ID; after an image the
-watchdog cuts short it scans the recording for an FSK ID. A trusted ID
-shows in the status bar and fills an empty callsign in the open Log QSO
-dialog. `open-sstv-decode` prints the IDs it finds.
+After a complete picture, the receiver checks for FSK and CW IDs for up
+to 20 s. If the watchdog ends reception early, the receiver scans the
+recording for FSK IDs. A trusted ID appears in the status bar and can
+fill an empty callsign in **Log QSO**. **Decode Audio** also checks
+each picture for IDs. The gallery shows a trusted callsign under the
+thumbnail. See [Station IDs](ml-assist-design.md#station-ids) for the
+trust criteria and measurements.
 
-TX-side CW ID was also listed here; it exists (`cw_id_enabled`,
-`TxWorker.set_cw_id`).
+`open-sstv-decode` prints station IDs. For transmission, `cw_id_enabled`
+controls the CW ID.
 
 ### Still open
 
@@ -146,9 +145,6 @@ TX-side CW ID was also listed here; it exists (`cw_id_enabled`,
 - **Auto-logged rows.** "Log QSOs silently" saves the row when the image
   completes, before the ID arrives. Fill the callsign in afterwards when
   the row's callsign is still empty.
-- **Show IDs in Decode Audio and the gallery.** `deep_search` already
-  returns them (`DeepImage.station_ids`); the offline worker and the
-  gallery don't show them yet.
 - **Send an FSK ID on transmit.** `core.fskid.make_fskid` builds the
   audio; no TX setting uses it.
 

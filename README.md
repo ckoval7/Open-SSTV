@@ -169,8 +169,9 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history. &nbsp;|&nbsp;
   between sync pulses gives the mode, and the pulses also provide tuning
   and SNR estimates. For Martin M1/M3, M2/M4, Scottie S1/S3, and S2/S4,
   both modes in each pair have the same timing, so reception defaults to
-  full height. WAV decoding always tries sync start if VIS is missing
-  and requires a complete image.
+  full height. Without `--deep`, `open-sstv-decode` requires a complete
+  image. **Decode Audio** and `open-sstv-decode --deep` also recover
+  partial images.
 - **Automatic frequency correction (AFC)** -- SSB mistuning shifts all tones
   by the same amount. The decoder measures the shift on the 1900 Hz leader
   in the VIS header and corrects offsets up to about ±170 Hz.

@@ -310,10 +310,12 @@ search and decode pixels as in live reception.
    the median’s weight linearly from 0 to 1. Retain floating-point values
    up to 64 levels outside the black-to-white range to limit bias towards
    mid-grey.
-4. In RGB modes, estimate colour offsets from vertical edges on the first
-   pass. For offsets of at least a quarter pixel, adjust the scan timing
-   for both passes. If a burst or fade damages one colour scan in a row,
-   reconstruct it from nearby good rows of the same colour.
+4. For RGB images with at least 64 lines, estimate colour offsets from
+   vertical edges at the live cutoff. Correct offsets of at least a
+   quarter pixel when the correlation peak passes the alignment check.
+   Use the adjusted timing for both outputs. In images with at least
+   five lines, reconstruct damaged colour scans from nearby rows of
+   the same colour.
 5. Smooth luma and colour differences with non-local means. Separate
    the RGB channels with an orthonormal transform. For Robot 36 and PD,
    use Y, Cr, and Cb directly. Apply more smoothing to colour than to
