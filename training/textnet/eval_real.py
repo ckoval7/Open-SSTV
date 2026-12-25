@@ -42,13 +42,13 @@ def _aud_path(png: Path | str) -> Path:
     return Path(str(png)[: -len(".png")] + ".aud.npz")
 
 
-def _decode(args: tuple[str, str, bool, bool]) -> str:
+def _decode(args: tuple[str, str, bool]) -> str:
     from open_sstv.core.deep_search import deep_search
     from training.common import read_wav
 
-    wav, out, steer, audio = args
+    wav, out, audio = args
     x, fs = read_wav(wav)
-    imgs = deep_search(x, fs, denoise=True, steer=steer, audio_planes=audio)
+    imgs = deep_search(x, fs, denoise=True, steer=True, audio_planes=audio)
     if imgs:
         best = max(imgs, key=lambda r: (r.complete, r.lines))
         rgb = best.image if best.text_rgb is None else best.text_rgb
@@ -58,11 +58,11 @@ def _decode(args: tuple[str, str, bool, bool]) -> str:
     return out
 
 
-def decode(jobs: int, steer: bool = True, audio: bool = False) -> None:
+def decode(jobs: int, audio: bool = False) -> None:
     m = json.loads((CARD / "manifest.json").read_text())
-    out = DECODED if steer else CARD / "decoded_nosteer"
+    out = DECODED
     out.mkdir(exist_ok=True)
-    todo = [(str(CARD / e["wav"]), str(out / (e["id"].replace("/", "__") + ".png")), steer, audio)
+    todo = [(str(CARD / e["wav"]), str(out / (e["id"].replace("/", "__") + ".png")), audio)
             for e in m["entries"]]
     todo = [t for t in todo if not Path(t[1]).exists() or (audio and not _aud_path(t[1]).exists())]
     with ProcessPoolExecutor(jobs) as ex:
@@ -180,7 +180,6 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("decode")
     p.add_argument("--jobs", type=int, default=4)
-    p.add_argument("--no-steer", action="store_true", help="decode without LineNet (critic study)")
     p.add_argument("--audio", action="store_true", help="also write the audio planes")
     p = sub.add_parser("score")
     p.add_argument("--det", default=str(rt.WEIGHTS_DIR / tn.DET_FILE))
@@ -190,7 +189,7 @@ def main() -> None:
     p.add_argument("--cpu", action="store_true", help="NumPy forward passes (default: the GPU)")
     a = ap.parse_args()
     if a.cmd == "decode":
-        decode(a.jobs, not a.no_steer, a.audio)
+        decode(a.jobs, a.audio)
         return
     if not a.cpu:
         from training.textnet import gpu  # noqa: PLC0415

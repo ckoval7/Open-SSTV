@@ -36,7 +36,6 @@ if TYPE_CHECKING:
 SUB = 4  # ``hi`` columns per pixel
 CLAMP = 64.0  # byte units kept outside black-white (as ``restore._CLAMP``)
 SPREAD_SCALE = 8.0  # byte units; ``spread`` is log1p(std / SPREAD_SCALE) / 3 - 0.5
-N_PLANES = 9  # 3 ``hi`` planes (at SUB × width), then 6 at the picture's width
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,10 +191,10 @@ def best_shift(a: NDArray, b: NDArray, *, max_dy: int = 16,
 
 @dataclass(frozen=True, slots=True)
 class RestoredCopy:
-    """A picture decoded again from its recording, as **Decode Audio** does.
+    """The smoother RGB copy and aligned audio planes used only for text recognition.
 
-    ``rgb`` is the restored picture and ``audio`` its planes; the original
-    picture shows ``rgb[y, x]`` at ``(y + dy, x + dx)``.
+    The text models trained on this type of image. The display uses the
+    original image, with ``rgb[y, x]`` at ``(y + dy, x + dx)``.
     """
 
     rgb: NDArray[np.uint8]
@@ -205,12 +204,12 @@ class RestoredCopy:
 
 
 def restored_copy(audio: NDArray, fs: int, mode: object, image: object) -> RestoredCopy | None:
-    """Restore the picture in ``audio`` and lay it on ``image`` (live receive's picture).
+    """Align a smoother copy of a live picture for the text models.
 
-    VIS, the refined line grid and ``restore_image`` with the LineNet steer:
-    the picture **Decode Audio** reads, which TextNet reads better than the
-    live one. ``None`` when the recording has no VIS or the restored
-    picture doesn't match ``image``.
+    Decode mono ``audio`` at ``fs`` Hz in the supplied SSTV ``mode`` with
+    ``restore_image(sharp=False)``, as in training. Return the undisplayed
+    copy, audio planes, and offsets from the PIL ``image``, or ``None`` for
+    short audio, an unknown mode, or failed detection, decoding, or alignment.
     """
     from open_sstv.core.decoder import _line_grid  # noqa: PLC0415
     from open_sstv.core.dsp_utils import sstv_bandpass  # noqa: PLC0415
@@ -238,5 +237,6 @@ def restored_copy(audio: NDArray, fs: int, mode: object, image: object) -> Resto
     if shift is None:
         return None
     return RestoredCopy(rgb, audio_planes(x, fs, spec, reads[0]), *shift)
+
 
 __all__ = ["SUB", "AudioPlanes", "RestoredCopy", "audio_planes", "best_shift", "restored_copy"]

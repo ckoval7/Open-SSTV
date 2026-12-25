@@ -39,13 +39,6 @@ KEYWORDS = frozenset({
     "TO", "FROM", "AND", "THE", "VER", "OPEN-SSTV",
 })
 
-# Characters a noisy picture confuses; used to propose repairs.
-CONFUSABLE = {
-    "0": "OØDQ", "O": "0ØDQ", "Ø": "0O", "1": "IL7", "I": "1L", "L": "1I", "5": "S", "S": "5",
-    "8": "B", "B": "8", "2": "Z", "Z": "2", "6": "G", "G": "6", "4": "A", "A": "4", "7": "T1",
-    "T": "7", "U": "V", "V": "U", "M": "N", "N": "M", "E": "F", "F": "E", "C": "G",
-}
-
 
 def normalize(s: str) -> str:
     """Upper case, slashed zero to 0, single spaces."""
@@ -154,24 +147,5 @@ def score(text: str) -> float:
     return sum(_KIND_SCORE[t.kind] for t in ts) / len(ts)
 
 
-def repairs(token: str, max_edits: int = 2) -> list[str]:
-    """Callsign readings reachable by swapping up to ``max_edits`` confusable characters."""
-    t = normalize(token)
-    out: set[str] = set()
-    frontier = {t}
-    for _ in range(max_edits):
-        nxt = set()
-        for s in frontier:
-            for i, c in enumerate(s):
-                for r in CONFUSABLE.get(c, ""):
-                    cand = normalize(s[:i] + r + s[i + 1:])
-                    nxt.add(cand)
-        frontier = nxt
-        out |= {s for s in nxt if is_callsign(s)}
-    if is_callsign(t):
-        out.add(t)
-    return sorted(out)
-
-
-__all__ = ["CONFUSABLE", "KEYWORDS", "Token", "classify", "is_callsign", "normalize", "repairs",
+__all__ = ["KEYWORDS", "Token", "classify", "is_callsign", "normalize",
            "score", "tokens"]

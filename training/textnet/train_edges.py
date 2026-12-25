@@ -152,7 +152,7 @@ def main() -> None:
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--audio", action="store_true", help="audio planes as extra input (``det_planes``)")
+    ap.add_argument("--audio", action="store_true", help="audio planes as extra input (``make_data --planes``)")
     ap.add_argument("--drop-audio", type=float, default=0.2, help="share of pictures trained without it")
     ap.add_argument("--drop-picture", type=float, default=0.0,
                     help="share of pictures with audio trained blind, their picture planes zeroed")

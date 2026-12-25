@@ -56,7 +56,7 @@ _MAX_IMAGES: int = 20
 _IMAGE_PATH_ROLE = Qt.ItemDataRole.UserRole + 1
 _MODE_ROLE = Qt.ItemDataRole.UserRole + 2
 _PIL_IMAGE_ROLE = Qt.ItemDataRole.UserRole + 3
-#: Phase 5 (ML assist): a key per thumbnail, so results that arrive after
+#: ML assist: a key per thumbnail, so results that arrive after
 #: the image (station IDs, text reading) find it; the trusted station-ID
 #: callsign; the ``PictureText`` read on it; and the sender's call that
 #: text gives.
@@ -201,7 +201,7 @@ class ImageGalleryWidget(QListView):
         self.active_key = key
         return key
 
-    # --- what was read with each image (phase 5, ML assist) ---
+    # --- what was read with each image (ML assist) ---
 
     @property
     def last_key(self) -> int:

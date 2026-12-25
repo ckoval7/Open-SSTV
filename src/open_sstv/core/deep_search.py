@@ -7,7 +7,8 @@ the decoded pixels, timing, and signal measurements.
 
 Public API
 ----------
-deep_search(samples, fs, *, cancel=None, denoise=True, steer=False) -> list[DeepImage]
+deep_search(samples, fs, *, cancel=None, denoise=True, steer=False,
+            station_ids=True, audio_planes=False) -> list[DeepImage]
 DeepImage
 """
 from __future__ import annotations

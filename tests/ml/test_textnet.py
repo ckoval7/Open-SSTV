@@ -84,15 +84,6 @@ def test_no_weights_reads_nothing(monkeypatch):
     rgb = np.zeros((64, 64, 3), np.uint8)
     assert tn.read_text(rgb) == []
     assert tn.read_line(rgb, (0, 0, 32, 16)) is None
-    assert tn.legibility([]) == 0.0
-
-
-def test_weakest_is_the_most_doubtful_character():
-    lp = _logp("K_1_A")
-    lp[7] = np.log(np.full(tn.N_CLASSES, 0.4 / (tn.N_CLASSES - 1)))  # one "1" column drops to 0.6
-    lp[7, tn.CHARSET.index("1") + 1] = np.log(0.6)
-    assert tn.weakest(lp) == pytest.approx(0.6, abs=1e-6)
-    assert tn.weakest(_logp("___")) == 0.0
 
 
 def test_ctc_log_likelihood_sums_every_alignment():
@@ -175,7 +166,7 @@ def test_station_id_corrects_a_doubtful_character():
         rows += [row / row.sum()] * 2 + [np.eye(tn.N_CLASSES)[0] * 0.9 + 0.1 / tn.N_CLASSES]
     lp = np.log(np.array(rows))
     lp = lp[[i for i in range(len(rows)) if i % 3 != 2 or i // 3 != 1]]  # K3 / 8ABC
-    text, lp_read, _ = tn.rerank(tn.beam_search(lp))
+    text, lp_read = tn.rerank(tn.beam_search(lp))
     assert text.startswith("K3")
     fixed, _, match = tn.apply_ids(lp, text, lp_read, ["K8ABC"])
     assert (fixed, match) == ("K8ABC", "K8ABC")
@@ -183,7 +174,7 @@ def test_station_id_corrects_a_doubtful_character():
 
 def test_station_id_cannot_write_what_the_picture_does_not_show():
     lp = _logp("K_3_A_B_C")
-    text, lp_read, _ = tn.rerank(tn.beam_search(lp))
+    text, lp_read = tn.rerank(tn.beam_search(lp))
     # Two edits away but unsupported by the columns: refused.
     assert tn.apply_ids(lp, text, lp_read, ["W3AXC"]) == (text, lp_read, None)
     # A different call altogether is not considered.
@@ -191,16 +182,16 @@ def test_station_id_cannot_write_what_the_picture_does_not_show():
 
 
 def test_a_confirmed_reading_counts_as_confident():
-    r = tn.TextRead("K3ABC", (0, 0, 1, 1), 0.5, -3.0, 2.0, 0.4, id_match="K3ABC")
+    r = tn.TextRead("K3ABC", (0, 0, 1, 1), 0.5, id_match="K3ABC")
     assert r.confident
-    assert not tn.TextRead("K3ABC", (0, 0, 1, 1), 0.5, -3.0, 2.0, 0.4).confident
+    assert not tn.TextRead("K3ABC", (0, 0, 1, 1), 0.5).confident
 
 
 def test_a_short_reading_is_not_confident_without_an_id():
     """Two or three characters at high confidence are mostly marks read as text."""
-    assert not tn.TextRead("73", (0, 0, 8, 8), 0.95, -0.1, 1.0, 0.9).confident
-    assert tn.TextRead("73", (0, 0, 8, 8), 0.95, -0.1, 1.0, 0.9, "73").confident
-    assert tn.TextRead("W1AW", (0, 0, 8, 8), 0.95, -0.1, 1.0, 0.9).confident
+    assert not tn.TextRead("73", (0, 0, 8, 8), 0.95).confident
+    assert tn.TextRead("73", (0, 0, 8, 8), 0.95, "73").confident
+    assert tn.TextRead("W1AW", (0, 0, 8, 8), 0.95).confident
 
 
 def test_align_places_each_character():
@@ -305,17 +296,6 @@ def test_every_model_stays_loaded() -> None:
     assert tn._load.cache_info().maxsize is None  # one read uses them all
 
 
-def test_box_edges_can_sit_between_cell_centres() -> None:
-    from open_sstv.ml import textnet as tn
-
-    p = np.zeros((10, 10), np.float32)
-    p[3:6, 2:8] = 0.9
-    p[2, 2:8], p[6, 2:8] = 0.3, 0.6
-    assert tn.boxes_from_map(p, (40, 40))[0][0] == (8, 12, 32, 28)  # outer cell sides
-    assert tn.boxes_from_map(p, (40, 40), edge=0.5)[0][0] == (8, 11, 32, 27)
-    assert tn.boxes_from_map(p, (40, 40), edge=0.7)[0][0] == (8, 12, 32, 25)
-
-
 def _torn(word: str, pos: int, alt: str, p: float, q: float) -> np.ndarray:
     """``word`` with character ``pos`` read at ``p`` and ``alt`` at ``q`` there."""
     rows = []
@@ -330,7 +310,7 @@ def _torn(word: str, pos: int, alt: str, p: float, q: float) -> np.ndarray:
 
 def test_a_likely_call_fixes_only_a_character_the_reader_doubted():
     lp = _torn("K3ABC", 1, "8", 0.5, 0.4)
-    text, lp_read, _ = tn.rerank(tn.beam_search(lp))
+    text, lp_read = tn.rerank(tn.beam_search(lp))
     chars = tn.char_confidence(lp, text)
     assert text == "K3ABC" and chars[1] < tn.SURE_CHAR
     assert tn.apply_priors(lp, text, lp_read, chars, [], ["K8ABC"])[::2] == ("K8ABC", "K8ABC")
@@ -346,7 +326,7 @@ def test_a_likely_call_fixes_only_a_character_the_reader_doubted():
 
 def test_a_likely_call_needs_the_picture_to_back_it():
     lp = _torn("K3ABC", 1, "8", 0.85, 0.03)  # 3 is unsure, but 8 has no support
-    text, lp_read, _ = tn.rerank(tn.beam_search(lp))
+    text, lp_read = tn.rerank(tn.beam_search(lp))
     chars = tn.char_confidence(lp, text)
     assert tn.apply_priors(lp, text, lp_read, chars, [], ["K8ABC"])[2] is None
 
@@ -377,7 +357,7 @@ def test_reread_boxes_trim_and_widen() -> None:
 
 
 def _read(text: str, box: tuple[int, int, int, int], conf: float) -> tn.TextRead:
-    return tn.TextRead(text, box, conf, math.log(conf) * len(text), 1.0, 1.0,
+    return tn.TextRead(text, box, conf,
                        chars=(1.0,) * len(text))
 
 

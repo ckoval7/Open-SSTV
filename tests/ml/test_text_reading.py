@@ -14,7 +14,7 @@ needs_weights = pytest.mark.skipif(textnet.load_weights() is None, reason="TextN
 
 
 def _read(text: str, confidence: float = 0.95, id_match: str | None = None) -> textnet.TextRead:
-    return textnet.TextRead(text, (0, 0, 10, 10), confidence, -1.0, 1.0, 0.9, id_match)
+    return textnet.TextRead(text, (0, 0, 10, 10), confidence, id_match)
 
 
 def _picture(*lines: str) -> PictureText:
@@ -90,7 +90,7 @@ def test_no_weights_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _doubtful(text: str, chars: tuple[float, ...]) -> textnet.TextRead:
-    return textnet.TextRead(text, (0, 0, 10, 10), 0.7, -1.0, 1.0, 0.3, None, chars)
+    return textnet.TextRead(text, (0, 0, 10, 10), 0.7, None, chars)
 
 
 def test_a_doubtful_line_shows_with_its_unsure_characters_marked() -> None:
@@ -111,7 +111,7 @@ def test_a_line_mostly_unsure_is_not_shown() -> None:
 
 
 def test_a_confident_line_is_shown_as_read() -> None:
-    line = textnet.TextRead("CQ DE K3ABC", (0, 0, 10, 10), 0.95, -1.0, 1.0, 0.5, None,
+    line = textnet.TextRead("CQ DE K3ABC", (0, 0, 10, 10), 0.95, None,
                             (1.0,) * 10 + (0.5,))
     assert line.marked == "CQ DE K3ABC"
 

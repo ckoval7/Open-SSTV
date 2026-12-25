@@ -53,16 +53,11 @@ def soft_target(dt: torch.Tensor, sigma_bins: float = 1.0) -> torch.Tensor:
     return p / p.sum(-1, keepdim=True)
 
 
-ABLATE: set[str] = set()
 
 
 def batch_loss(model, d, idx, train: bool):
     audio = d["audio"][idx].float()
     row = d["row"][idx].float()
-    if "row" in ABLATE:
-        row = torch.zeros_like(row)
-    if "audio" in ABLATE:
-        audio = torch.zeros_like(audio)
     if train:  # gain and offset jitter on the envelope channels
         audio[:, :, 1::2] += 0.3 * torch.randn(audio.shape[0], 1, 1, 1, device=audio.device)
     logits, q = model(audio, row, d["scalars"][idx], d["mask"][idx])
@@ -110,9 +105,7 @@ def main() -> None:
     ap.add_argument("--bs", type=int, default=16)
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--limit", type=int)
-    ap.add_argument("--ablate", default="", help="comma list of inputs to zero: audio,row")
     a = ap.parse_args()
-    ABLATE.update(x for x in a.ablate.split(",") if x)
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(0)
     t0 = time.time()

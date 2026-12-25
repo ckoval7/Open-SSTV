@@ -48,7 +48,7 @@ def main() -> None:
         want = callsign.normalize(d["texts"][i])
         call = _calls(want)[0]
         logp = tn.read_logits(recs, tn.crop_line(d["patches"][i], d["boxes"][i]))
-        text, lp, _ = tn.rerank(tn.beam_search(logp))
+        text, lp = tn.rerank(tn.beam_search(logp))
         wrong = rng.choice([c for c in all_calls if c not in _calls(want)])
         near = min((tn._edits(w, call) for w in text.split()), default=99)
         res = {"want": want, "call": call, "text": text, "near": near, "snr": d["snr"][i]}

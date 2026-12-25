@@ -146,7 +146,7 @@ def test_live_pictures_are_read_from_a_restored_copy(monkeypatch: pytest.MonkeyP
 
     def fake_read(rgb, w, audio=None, **calls):
         seen.append((rgb, audio))
-        return [TextRead("K3ABC", (0, 0, 40, 16), 0.95, -1.0, 1.0, 0.9)]
+        return [TextRead("K3ABC", (0, 0, 40, 16), 0.95)]
     monkeypatch.setattr(trd, "read_text", fake_read)
     monkeypatch.setattr("open_sstv.ml.textnet.load_weights", lambda: object())
     picture.info[trd.RECORDING_INFO_KEY] = (x, FS, Mode.MARTIN_M1)

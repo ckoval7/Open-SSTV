@@ -945,7 +945,7 @@ class MainWindow(QMainWindow):
         self._offline_encode_worker: OfflineEncodeWorker | None = None
         self._offline_decode_thread: QThread | None = None
         self._offline_decode_worker: OfflineDecodeWorker | None = None
-        # Phase 5 (ML assist): reads the text on received images, on its
+        # ML assist: reads the text on received images, on its
         # own thread, started at the first request.  ``_last_rx_image`` is
         # the newest received image and its gallery key (station IDs that
         # arrive after it are its own), and ``_capture_image_key`` the key
@@ -3596,7 +3596,7 @@ class MainWindow(QMainWindow):
         if self._closing:
             return
 
-        # Phase 5: read the image's text (the RX panel has just added it to
+        # Read the image's text (the RX panel has just added it to
         # the gallery: it is connected to ``image_complete`` first).
         image_key = self._rx_panel.latest_image_key()
         # Keep the live text outlined until the full read replaces it. The

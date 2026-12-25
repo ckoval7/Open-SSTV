@@ -46,7 +46,6 @@ REC_IN_AUDIO = 4 + 9 + 2  # picture, audio planes (``ml.audio_planes``), two fla
 DET_STRIDE = 4  # picture pixels per detector cell
 DET_IN_AUDIO = 4 + 3 * 4 + 6 + 2  # picture, ``AudioPlanes.dense``, two flags (see ``det_input``)
 DET_THRESHOLD = 0.5
-BOX_EDGE: float | None = None  # map level a box's top and bottom are drawn at (``boxes_from_map``)
 EDGE_UNIT = 16.0  # pixels per unit of the edge model's outputs
 EDGE_REACH = 48.0  # a cell says where a line's left or right end is only from this near
 MERGE_GAP = 0.8  # of the line height: word spaces are 0.3-0.6
@@ -116,9 +115,6 @@ class TextRead:
     text: str
     box: tuple[int, int, int, int]  # x0, y0, x1, y1 (exclusive) in picture pixels
     confidence: float  # mean per-character probability of the reading, 0–1
-    log_prob: float  # CTC log-likelihood of the reading
-    grammar: float  # callsign.score of the reading
-    weakest: float  # lowest probability among the characters on the best path, 0–1
     id_match: str | None = None  # a station-ID callsign this line agrees with
     chars: tuple[float, ...] = ()  # each character's probability (``char_confidence``)
     prior_match: str | None = None  # a likely callsign (``read_line``) that vouches for this line
@@ -424,8 +420,7 @@ def merge_boxes(boxes: list[tuple[tuple[int, int, int, int], float]], gap: float
 
 
 def boxes_from_map(prob: NDArray, shape: tuple[int, int], threshold: float = DET_THRESHOLD,
-                   min_cells: int = 3, edge: float | None = None
-                   ) -> list[tuple[tuple[int, int, int, int], float]]:
+                   min_cells: int = 3) -> list[tuple[tuple[int, int, int, int], float]]:
     """Connected regions of ``prob`` above ``threshold`` as picture boxes with their mean score.
 
     Regions on one row separated by less than a word space are joined
@@ -442,33 +437,10 @@ def boxes_from_map(prob: NDArray, shape: tuple[int, int], threshold: float = DET
         if cells.sum() < min_cells:
             continue
         ys, xs = sl
-        y0, y1 = ys.start * DET_STRIDE, ys.stop * DET_STRIDE
-        if edge is not None:
-            y0, y1 = _edges(prob[:, xs].max(axis=1), ys.start, ys.stop, edge)
-        box = (xs.start * DET_STRIDE, max(0, y0),
-               min(shape[1], xs.stop * DET_STRIDE), min(shape[0], y1))
+        box = (xs.start * DET_STRIDE, ys.start * DET_STRIDE,
+               min(shape[1], xs.stop * DET_STRIDE), min(shape[0], ys.stop * DET_STRIDE))
         out.append((box, float(prob[sl][cells].mean())))
     return merge_boxes(out)
-
-
-def _edges(profile: NDArray, r0: int, r1: int, level: float) -> tuple[int, int]:
-    """Top and bottom picture rows of a region spanning cell rows ``r0:r1``,
-    where its row profile crosses ``level`` (between cell centres, linearly).
-
-    A cell is text when its centre is (``train_det.target``), so an edge
-    lies between the centres of the last cell in and the first one out,
-    not on the outer side of the last cell in.
-    """
-    s = DET_STRIDE
-
-    def cross(inside: int, outside: int) -> float:
-        a = float(profile[inside])
-        b = float(profile[outside]) if 0 <= outside < len(profile) else 0.0
-        f = 0.5 if a <= b else float(np.clip((a - level) / (a - b), 0.0, 1.0))
-        return (inside + 0.5 + f * (outside - inside)) * s
-
-    hot = [r for r in range(r0, r1) if profile[r] >= level] or list(range(r0, r1))
-    return int(np.floor(cross(hot[0], hot[0] - 1))), int(np.ceil(cross(hot[-1], hot[-1] + 1)))
 
 
 BIG_TEXT_MIN_H = 24  # picture rows; half-scale boxes shorter than this are dropped
@@ -499,7 +471,7 @@ def detect_boxes(det: rt.Weights, rgb: NDArray,
 
     def find(img: NDArray, planes: AudioPlanes | None) -> list[tuple[int, int, int, int]]:
         prob = detect_map(det, img, planes)
-        found = (boxes_from_map(prob, img.shape[:2], edge=BOX_EDGE) if edges is None
+        found = (boxes_from_map(prob, img.shape[:2]) if edges is None
                  else lines_from_maps(prob, edge_maps(edges, img, planes), img.shape[:2]))
         return [b for b, _ in found]
 
@@ -529,18 +501,6 @@ def greedy(logp: NDArray) -> str:
             out.append(CHARSET[k - 1])
         prev = k
     return "".join(out)
-
-
-def weakest(logp: NDArray) -> float:
-    """The lowest top-class probability over the columns where a character wins, 0 if none does.
-
-    A clear reading has every character near 1; one doubtful character
-    (B or 8, a smeared digit) pulls this down even when the line as a
-    whole is likely, so it gates readings better than the line's average.
-    """
-    top = logp.max(-1)
-    chars = logp.argmax(-1) != 0
-    return float(np.exp(top[chars].min())) if chars.any() else 0.0
 
 
 def _lse(a: float, b: float) -> float:
@@ -689,18 +649,13 @@ def align(logp: NDArray, text: str) -> list[tuple[int, int]]:
 
 def rerank(
     cands: list[tuple[str, float]], weight: float = GRAMMAR_WEIGHT
-) -> tuple[str, float, float]:
-    """The candidate with the best log-likelihood plus ``weight`` × grammar score per token."""
-    best = None
-    for text, lp in cands:
-        g = callsign.score(text)
-        n = max(1, len(text.split()))
-        s = lp + weight * g * n
-        if best is None or s > best[0]:
-            best = (s, text, lp, g)
-    if best is None:
-        return "", -math.inf, 0.0
-    return best[1], best[2], best[3]
+) -> tuple[str, float]:
+    """The candidate with the best log-likelihood plus ``weight`` × grammar score per token,
+    and that log-likelihood."""
+    if not cands:
+        return "", -math.inf
+    return max(cands, key=lambda c: c[1] + weight * callsign.score(c[0])
+               * max(1, len(c[0].split())))
 
 
 # --------------------------------------------------------------------------
@@ -844,11 +799,10 @@ def read_line(rgb: NDArray, box: tuple[int, int, int, int],
     if not rec:
         return None
     logp = read_logits(rec, crop_line(rgb, box, audio))
-    text, lp, g = rerank(beam_search(logp, beam=beam))
+    text, lp = rerank(beam_search(logp, beam=beam))
     match = None
     if known_calls and text:
         text, lp, match = apply_ids(logp, text, lp, known_calls)
-        g = callsign.score(text)
     n = max(1, len(text))
     if match is not None and math.exp(lp / n) < CONFIDENT and text != match:
         # The ID vouches for its call, not for the rest of a doubtful line
@@ -858,8 +812,7 @@ def read_line(rgb: NDArray, box: tuple[int, int, int, int],
             logp = read_logits(rec, crop_line(rgb, narrow, audio))
             lp = ctc_log_likelihood(logp, match)
             # The station ID vouches for every character of its call.
-            return TextRead(match, narrow, float(math.exp(lp / len(match))), float(lp),
-                            float(callsign.score(match)), weakest(logp), match,
+            return TextRead(match, narrow, float(math.exp(lp / len(match))), match,
                             (1.0,) * len(match))
     chars = char_confidence(logp, text) if text else ()
     if match is not None and chars:
@@ -869,21 +822,18 @@ def read_line(rgb: NDArray, box: tuple[int, int, int, int],
         alt, alt_lp, prior = apply_priors(logp, text, lp, chars, likely_calls, recent_calls)
         if prior is not None and math.exp(alt_lp / len(alt)) >= PRIOR_CONFIDENT:
             text, lp, n = alt, alt_lp, len(alt)
-            g = callsign.score(text)
             if math.exp(lp / n) < CONFIDENT and text != prior:
                 # Vouch for the call, not for the rest of a doubtful line.
                 narrow = _call_box(rgb, box, logp, text, prior)
                 if narrow is not None:
                     nlogp = read_logits(rec, crop_line(rgb, narrow, audio))
                     nlp = ctc_log_likelihood(nlogp, prior)
-                    return TextRead(prior, narrow, float(math.exp(nlp / len(prior))), float(nlp),
-                                    float(callsign.score(prior)), weakest(nlogp), None,
+                    return TextRead(prior, narrow, float(math.exp(nlp / len(prior))), None,
                                     (1.0,) * len(prior), prior)
             chars = _vouch(text, char_confidence(logp, text), prior)
         else:
             prior = None
-    return TextRead(text, tuple(int(v) for v in box), float(math.exp(lp / n)), float(lp), float(g),
-                    weakest(logp), match, chars, prior)
+    return TextRead(text, tuple(int(v) for v in box), float(math.exp(lp / n)), match, chars, prior)
 
 
 #: Trim these fractions of the box height from the top or bottom to exclude
@@ -971,7 +921,7 @@ def line_evidence(rgb: NDArray, read: TextRead, rec: rt.Weights | tuple[rt.Weigh
     for hidden in (slice(0, 4), slice(4, None)):  # the picture's planes, then the audio's
         x = crop.copy()
         x[hidden] = 0.0
-        got, lp, _ = rerank(beam_search(read_logits(rec, x)))
+        got, lp = rerank(beam_search(read_logits(rec, x)))
         other = bare(got)
         alike = 1.0 - _edits(text, other) / max(len(text), len(other), 1)
         agrees = float(other == text)
@@ -1019,8 +969,7 @@ def _call_box(rgb: NDArray, box: tuple[int, int, int, int], logp: NDArray, text:
 
 def read_text(rgb: NDArray,
               weights: tuple[rt.Weights, rt.Weights | tuple[rt.Weights, ...]] | None = None,
-              *, min_confidence: float = 0.0, min_weakest: float = 0.0,
-              known_calls: Sequence[str] = (), likely_calls: Sequence[str] = (),
+              *, known_calls: Sequence[str] = (), likely_calls: Sequence[str] = (),
               recent_calls: Sequence[str] = (), audio: AudioPlanes | None = None,
               stacked: bool = True, reread: bool = True) -> list[TextRead]:
     """Find and read every text line on ``rgb`` (``(H, W, 3)`` uint8), top to bottom.
@@ -1029,9 +978,7 @@ def read_text(rgb: NDArray,
     them, each likely line is read twice more to judge whether it is right
     (``line_probability``).
 
-    Readings below ``min_confidence`` (the per-character geometric mean) or
-    ``min_weakest`` (the doubtful-character score, ``TextRead.weakest``)
-    are dropped. ``known_calls`` are callsigns from the sender's station
+    ``known_calls`` are callsigns from the sender's station
     ID (``core.station_id``); ``likely_calls`` (the log) and
     ``recent_calls`` (the user's own, stations heard lately) callsigns the
     picture may well show. All are passed to ``read_line``. Return an empty
@@ -1067,7 +1014,6 @@ def read_text(rgb: NDArray,
         cols = read_stacked(rgb, known_calls=known_calls, likely_calls=likely_calls,
                             recent_calls=recent_calls)
         out = with_stacked(out, cols)
-    out = [r for r in out if r.confidence >= min_confidence and r.weakest >= min_weakest]
     return sorted(out, key=lambda r: (r.box[1], r.box[0]))
 
 
@@ -1093,20 +1039,6 @@ def _inside(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float
     return 0.0 if w <= 0 or h <= 0 or area <= 0 else w * h / area
 
 
-def legibility(reads: list[TextRead]) -> float:
-    """How well a picture's text reads: summed log-likelihood plus grammar, per character.
-
-    Higher is better. Meant for ranking candidate decodes of the same
-    transmission, which share their text; 0 when nothing was read.
-    """
-    n = sum(len(r.text) for r in reads)
-    if n == 0:
-        return 0.0
-    total = sum(r.log_prob + GRAMMAR_WEIGHT * r.grammar * max(1, len(r.text.split()))
-                for r in reads)
-    return total / n
-
-
 __all__ = [
     "CHARSET", "CONFIDENT", "CONFIDENT_LINE", "MIN_CONFIDENT_CHARS", "CROP_H", "ID_EDITS",
     "ID_MARGIN", "N_CLASSES",
@@ -1115,7 +1047,7 @@ __all__ = [
     "crop_line", "fit_crop",
     "wants_audio",
     "ctc_log_likelihood", "detect_map",
-    "encode_label", "greedy", "label_ok", "legibility", "line_probability",
+    "encode_label", "greedy", "label_ok", "line_probability",
     "load_weights", "merge_boxes", "read_line",
-    "read_logits", "read_text", "recognize_logits", "rerank", "weakest", "with_stacked",
+    "read_logits", "read_text", "recognize_logits", "rerank", "with_stacked",
 ]

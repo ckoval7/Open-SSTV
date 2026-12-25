@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Phase 5 (ML assist) in the GUI: text read on received images, station
+"""ML assist in the GUI: text read on received images, station
 IDs in the gallery, and both offered as the callsign in the log form."""
 from __future__ import annotations
 
@@ -31,8 +31,8 @@ needs_weights = pytest.mark.skipif(textnet.load_weights() is None, reason="TextN
 
 
 def _text(*lines: str) -> PictureText:
-    return PictureText(tuple(textnet.TextRead(t, (20, 100 + 30 * i, 160, 124 + 30 * i), 0.95,
-                                              -1.0, 1.0, 0.9) for i, t in enumerate(lines)))
+    return PictureText(tuple(textnet.TextRead(t, (20, 100 + 30 * i, 160, 124 + 30 * i), 0.95)
+                             for i, t in enumerate(lines)))
 
 
 def _image() -> Image.Image:
@@ -391,7 +391,7 @@ def test_an_unsure_call_in_the_read_line_is_a_link(qtbot) -> None:
     panel = RxPanel()
     qtbot.addWidget(panel)
     sure, unsure = 0.95, 0.4
-    read = textnet.TextRead("DE KA0RC", (20, 100, 160, 124), 0.7, -1.0, 1.0, 0.3, None,
+    read = textnet.TextRead("DE KA0RC", (20, 100, 160, 124), 0.7, None,
                             (sure, sure, 1.0, sure, sure, unsure, sure, unsure))
     key = panel._gallery.add_image(_image(), Mode.MARTIN_M2)
     panel.set_picture_text(key, PictureText((read,)), None)
@@ -403,7 +403,7 @@ def test_an_unsure_call_in_the_read_line_is_a_link(qtbot) -> None:
 def test_a_call_in_stacked_letters_is_picked_by_height(qtbot) -> None:
     panel = RxPanel()
     qtbot.addWidget(panel)
-    column = textnet.TextRead("W1XYZ K3ABX", (290, 10, 314, 250), 1.0, 0.0, 1.0, 1.0)
+    column = textnet.TextRead("W1XYZ K3ABX", (290, 10, 314, 250), 1.0)
     key = panel._gallery.add_image(_image(), Mode.MARTIN_M2)
     panel.set_picture_text(key, PictureText((column,)), None)
     panel._set_preview_key(key)

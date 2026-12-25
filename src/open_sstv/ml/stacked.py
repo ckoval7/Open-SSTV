@@ -257,7 +257,7 @@ def read_column(rgb: NDArray, column: Sequence[tuple[Box, float]],
     s, inner = strip(rgb, column)
     logp = tn.read_logits(rec, tn.crop_line(s, inner)).copy()
     logp[:, _SPACE] = -np.inf
-    text, lp, _ = tn.rerank(tn.beam_search(logp, beam=beam))
+    text, lp = tn.rerank(tn.beam_search(logp, beam=beam))
     if not text:
         return None
     match = prior = None
@@ -291,8 +291,7 @@ def read_column(rgb: NDArray, column: Sequence[tuple[Box, float]],
         if not _agree(text, other):
             confidence = min(confidence, 0.99 * tn.CONFIDENT)
             chars = _doubted(shown, tuple(chars), other)
-    return tn.TextRead(shown, box, confidence, float(lp),
-                       float(callsign.score(shown)), tn.weakest(logp), match, tuple(chars), prior)
+    return tn.TextRead(shown, box, confidence, match, tuple(chars), prior)
 
 
 def read_stacked(rgb: NDArray, weights: StackWeights | None = None,

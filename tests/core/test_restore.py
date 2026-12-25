@@ -14,7 +14,6 @@ from open_sstv.core.restore import (
     _layout,
     _row_sigma,
     image_snr,
-    restore_bandwidth,
     restore_image,
 )
 from open_sstv.core.sync import first_sync_offset_samples
@@ -137,20 +136,6 @@ def test_header_snr_is_the_fallback() -> None:
     assert restore_image(audio, FS, MODE_TABLE[Mode.ROBOT_36], grid[:1], 0.0, 20.0) is None
 
 
-def test_bandwidth_widens_with_snr_and_shorter_pixels(monkeypatch: pytest.MonkeyPatch) -> None:
-    from open_sstv.core import restore  # noqa: PLC0415
-
-    m1, m2 = MODE_TABLE[Mode.MARTIN_M1], MODE_TABLE[Mode.MARTIN_M2]
-    # By default, the live decoder's cutoff (light smoothing keeps its noise).
-    assert restore_bandwidth(15.0, m1) == demod_bandwidth_for_snr(15.0, m1)
-    monkeypatch.setattr(restore, "_WIDE_BANDWIDTH", True)
-    widths = [restore_bandwidth(s, m1) for s in (-10.0, 0.0, 10.0, 20.0, 40.0)]
-    assert widths == sorted(widths)
-    assert restore_bandwidth(15.0, m2) > restore_bandwidth(15.0, m1)
-    # Wider than the live decoder once there is noise to remove afterwards.
-    assert restore_bandwidth(15.0, m1) > demod_bandwidth_for_snr(15.0, m1)
-
-
 def test_row_noise_flags_a_burst_but_not_an_edge() -> None:
     rng = np.random.default_rng(3)
     x = rng.normal(128.0, 5.0, (64, 200, 1))
@@ -158,7 +143,7 @@ def test_row_noise_flags_a_burst_but_not_an_edge() -> None:
     x[40, :, 0] += rng.normal(0.0, 40.0, 200)  # one line hit by a burst
     sigma = _row_sigma(x)
     assert sigma[40] > 4 * np.median(sigma)
-    assert sigma[19] == sigma[20] == np.median(sigma)
+    assert max(sigma[19], sigma[20]) < 2 * np.median(sigma)
 
 
 def test_burst_lines_are_rebuilt_from_their_neighbours() -> None:
@@ -308,7 +293,7 @@ def test_a_burst_in_one_colour_scan_is_rebuilt(mode: Mode, monkeypatch: pytest.M
     flagged = {(int(r), int(c)) for r, c in zip(*np.nonzero(seen[0][1]), strict=True)}
     assert len(flagged & hit) >= 10
     assert len(flagged - hit) <= 2
-    monkeypatch.setattr(restore, "_SCAN_REPAIR", False)
+    monkeypatch.setattr(restore, "_repair_scans", lambda x: (x, np.zeros((len(x), 3), bool)))
     plain = restore_image(noisy, FS, spec, grid, 0.0, 5.0)
     assert repaired is not None and plain is not None
     assert _psnr(repaired, pic) > _psnr(plain, pic) + 0.2
@@ -351,7 +336,7 @@ def test_a_misplaced_colour_scan_is_read_again_in_place(
 
     monkeypatch.setattr(restore, "_layout", shifted)
     fixed = restore_image(noisy, FS, spec, grid, 0.0, 15.0)
-    monkeypatch.setattr(restore, "_ALIGN", False)
+    monkeypatch.setattr(restore, "_scan_shifts", lambda x: np.zeros(3))
     off = restore_image(noisy, FS, spec, grid, 0.0, 15.0)
     assert aligned is not None and fixed is not None and off is not None
     assert _psnr(fixed, pic) > _psnr(off, pic) + 0.5
@@ -367,7 +352,7 @@ def test_denoising_keeps_colour(mode: Mode, monkeypatch: pytest.MonkeyPatch) -> 
     noisy = _noisy(audio, 5.0)
     keep = _saturation(pic) > 0.5
     kept = restore_image(noisy, FS, spec, grid, 0.0, 5.0)
-    monkeypatch.setattr(restore, "_SAT_RESTORE", False)
+    monkeypatch.setattr(restore, "_restore_saturation", lambda noisy, clean, *_: clean)
     washed = restore_image(noisy, FS, spec, grid, 0.0, 5.0)
     assert kept is not None and washed is not None
     assert np.median(_saturation(kept)[keep]) > np.median(_saturation(washed)[keep]) + 0.01

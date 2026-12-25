@@ -122,7 +122,7 @@ class RxPanel(QWidget):
         # ``resizeEvent`` scales from here rather than from the label's
         # already-scaled pixmap so the preview stays crisp on upscale.
         self._preview_source: QPixmap | None = None
-        # Phase 5 (ML assist): the gallery key of the image in the preview
+        # ML assist: the gallery key of the image in the preview
         # (None while a decode is in progress), and the text read on it.
         self._preview_key: int | None = None
         self._preview_text: object = None

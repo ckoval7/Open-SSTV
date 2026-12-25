@@ -1,28 +1,19 @@
-"""Build TextNet training examples: decoded pictures with their text boxes.
+"""Generate aligned SSTV pictures and text labels for TextNet training.
 
-Each example is one generated transmission decoded the way Decode Audio
-decodes it (``deep_search`` with the denoiser and the LineNet steer), then
-aligned to the clean picture so the generator's text boxes fit it. Written
-per seed:
+Decode each transmission with LineNet steering and align the smoother
+image used for text recognition to the source picture. With ``--fast``,
+try a single VIS-based restore before falling back to deep search.
 
-- ``<seed>.png``: the decoded picture in clean-picture coordinates (rows
-  the decode didn't reach are black);
-- ``<seed>.json``: the text items (string and glyph box), the vertical
-  shift and NCC of the alignment, the rows covered, mode and SNR;
-- with ``--audio``, ``<seed>.aud.npz``: the audio planes
-  (``ml.audio_planes``) around each text item, cut as ``data.patches``
-  cuts the picture (item ``k`` as ``hi<k>``, ``lo<k>``);
-- with ``--keep``, for fast decodes, ``<seed>.full.npz``: the received audio (int16), the
-  whole picture's audio planes and where each scan was read (line starts,
-  scan offsets), so new audio inputs can be tried without simulating and
-  decoding again. About 10 MB each: keep them on the generation box.
+- ``<seed>.json`` records text, boxes, channel, and decode information.
+- ``<seed>.png`` contains the aligned decode with missing rows in black.
+- ``--audio`` saves available per-item planes in ``<seed>.aud.npz`` when
+  alignment correlation reaches 0.4.
+- ``--audio --planes`` also saves whole-picture audio planes for the
+  finder in ``<seed>.det.npz`` when the widths match.
+- ``--audio --keep`` saves PCM, scan timing, and full audio planes in
+  ``<seed>.full.npz`` for successful fast decodes with aligned audio.
 
-    python -m training.textnet.make_data OUT --start 40000000 --count 20000 [--jobs 22] [--fast]
-        [--profile rgb_weak] [--audio [--keep]]
-
-``--fast`` decodes with VIS, the tracker and one restore (deep search only
-when there is no VIS), about 2.5 times quicker; the validation set uses
-deep search.
+    python -m training.textnet.make_data OUT --fast --audio --planes
 """
 from __future__ import annotations
 
@@ -128,10 +119,11 @@ def _gen(args: tuple[int, str, bool, str | None, bool, bool, bool]) -> tuple[int
     dec = _fast(x, d["fs"], meta["mode"], aud) if fast else None
     how = "fast" if dec is not None else "deep"
     if dec is None:
-        imgs = deep_search(x, d["fs"], denoise=True, steer=True, audio_planes=want_audio)
+        imgs = deep_search(x, d["fs"], denoise=True, steer=True, audio_planes=True)
         if imgs:
             best = max(imgs, key=lambda r: (r.complete, r.lines))
-            dec = np.asarray(best.image)
+            # The smoother copy, as the app gives the reader and ``_fast`` draws.
+            dec = np.asarray(best.image if best.text_rgb is None else best.text_rgb)
             if want_audio and best.audio is not None:
                 aud = [(best.audio, None)]
     info = {"seed": seed, "mode": meta["mode"], "snr_db": meta["snr_db"], "taps": meta["taps"],

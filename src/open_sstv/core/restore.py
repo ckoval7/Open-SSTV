@@ -1,32 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reduce noise in SSTV images decoded from recordings.
 
-``restore_image`` produces a sharp image by default. ``sharp=False`` returns
-the smoother image used for text recognition.
+``restore_image`` estimates SNR from sync pulses and samples scans at the
+live decoder's cutoff. Local SNR determines the mix of frequencies from
+full-pixel phase sums and central medians. RGB scan alignment requires
+at least 64 lines and an offset of at least a quarter pixel.
 
-1. Estimate SNR from the sync pulses across the image.
-2. Demodulate at the live cutoff for line timing and text recognition.
-   For the sharp image, demodulate again at 1.6 times that cutoff for
-   0.23 ms pixels and 1.25 times for 0.46 ms pixels. Interpolate linearly
-   between these durations and limit the cutoff to 1900 Hz. In Robot 36
-   and PD modes, use the wider passband only for luma.
-3. Sample each pixel in floating point. At local SNRs up to 12 dB, use
-   a power-weighted average over the pixel. At 20 dB and above, use the
-   median over the central 60 %. Blend linearly between these limits.
-4. In RGB modes, correct scan offsets of at least a quarter pixel and
-   reconstruct damaged single-colour scans from nearby rows.
-5. Apply non-local means more strongly to colour differences than to
-   luma. Give less weight to noisy rows and weak pixels.
-6. Sharpen luma edges above the noise level, replace isolated colour
-   specks with the local median, and compensate for lost saturation.
-   For the sharp image, add back up to half the residual after smoothing.
-   Reduce the fraction for noisy rows and fades. Apply this correction
-   only to luma in Robot 36 and PD modes.
-7. Clip the final RGB values to the byte range.
-
-With exact line timing, the smoother copy improved PSNR over live decoding
-by 3–6 dB at 0–20 dB SNR and 2–3.4 dB at -5 dB SNR in simulations of
-Martin M1, Scottie S1, PD 120, and Robot 36.
+Text recognition uses the smoother output (``sharp=False``). The default
+sharp output uses a wider cutoff for RGB or luma and restores up to half
+the residual after smoothing. Both paths repair damaged RGB scans, apply
+non-local means, sharpen luma edges, and clip RGB values to the byte range.
 """
 from __future__ import annotations
 
@@ -63,23 +46,11 @@ if TYPE_CHECKING:
 
     from open_sstv.core.modes import ModeSpec
 
-#: Lowpass cutoff in Hz by image SNR (dB in 2500 Hz), for pixels of
-#: ``_LONG_PIXEL_MS`` (Martin M1) and ``_SHORT_PIXEL_MS`` (Martin M2,
-#: PD 120) and interpolated between them. Each value is the best cutoff
-#: from a sweep of 500-2300 Hz followed by ``_denoise``. Shorter pixels
-#: need more bandwidth for the same edge sharpness.
-_BW_SNR_DB: tuple[float, ...] = (-5.0, 0.0, 5.0, 10.0, 15.0, 20.0, 30.0)
-_BW_LONG_HZ: tuple[float, ...] = (500.0, 500.0, 700.0, 900.0, 1200.0, 1350.0, 1500.0)
-_BW_SHORT_HZ: tuple[float, ...] = (500.0, 600.0, 850.0, 1200.0, 1500.0, 1800.0, 1900.0)
+#: Pixel times (ms) of Martin M1 and of Martin M2 and PD 120, for ``_PICTURE_WIDEN``.
 _LONG_PIXEL_MS = 0.46
 _SHORT_PIXEL_MS = 0.23
-#: Demodulate wider than the live decoder (the table above), counting on
-#: strong smoothing to clear the extra noise. Off: the live decoder's
-#: cutoff, which suits the light smoothing that keeps texture (+1 to 5 dB
-#: PSNR over the wide cutoff at ``_LUMA_FLOOR`` 0).
-_WIDE_BANDWIDTH = False
 
-#: The picture is read with this many times ``restore_bandwidth``, by pixel
+#: The picture is read with this many times the live decoder's cutoff, by pixel
 #: time (``_SHORT_PIXEL_MS``, ``_LONG_PIXEL_MS``; longer pixels need less),
 #: up to ``_PICTURE_MAX_HZ``, and this share of what smoothing removes is put
 #: back. At the live decoder's cutoff, thin coloured lettering (a Martin M2
@@ -127,7 +98,7 @@ _LUMA_FLOOR = 0.0
 _CHROMA_FLOOR = 1.0
 #: Isolated colour spots left after smoothing: colour more than this many
 #: times the row's colour noise from its 5x5 median is replaced by the
-#: median (0 turns it off). An FM click in a colour scan leaves a
+#: median. An FM click in a colour scan leaves a
 #: saturated spot that no similar patch averages away.
 _DESPOT = 2.0
 #: Luma sharpening after smoothing: a horizontal unsharp mask (amount
@@ -165,7 +136,6 @@ _NOISE_ROW_LEVEL = {1: 0.21, 2: 0.90, 3: 1.73}
 #: rebuilt scan is an estimate, so its row counts as ``_SCAN_DISTRUST``
 #: times noisier in the denoiser: trusted, its errors spread to the rows
 #: around it and the repair lost up to 1 dB at the lighter strength.
-_SCAN_REPAIR = True
 _SCAN_GATE = 2.0
 _SCAN_SPECIFIC = 2.0
 #: ... and only when it disagrees by at least this many byte units: on a
@@ -178,7 +148,6 @@ _SCAN_DISTRUST = 2.0
 #: pixels; a shift under ``_ALIGN_MIN_PX`` is left alone, and a pair whose
 #: correlation peak beats every lag two or more pixels away by less than
 #: ``_ALIGN_MIN_PEAK`` is not trusted.
-_ALIGN = True
 _ALIGN_MAX_PX = 3
 _ALIGN_MIN_PX = 0.25
 _ALIGN_MIN_PEAK = 0.05
@@ -193,7 +162,6 @@ _ALIGN_MIN_LINES = 64
 #: noise energy; largest gain). RGB modes take the full restore, which also
 #: raised PSNR; the half-resolution colour of Robot 36 and PD is noisier,
 #: and the full restore cost up to 0.7 dB there, so it is gentler.
-_SAT_RESTORE = True
 _SAT_WINDOW = 5
 _SAT_RGB = (1.0, 1.5)
 _SAT_YCC = (1.5, 1.3)
@@ -225,16 +193,6 @@ def image_snr(
         return float("nan")
     filt = sstv_bandpass(audio[lo:hi], fs, offset_hz)
     return _measure_sync_tone(filt, fs, spec, s[0] - lo, period, offset_hz)[1]
-
-
-def restore_bandwidth(snr_db: float, spec: ModeSpec) -> float:
-    """Return the demodulator lowpass in Hz for ``restore_image`` at ``snr_db``."""
-    if not _WIDE_BANDWIDTH:
-        return float(demod_bandwidth_for_snr(snr_db, spec))
-    long_hz = float(np.interp(snr_db, _BW_SNR_DB, _BW_LONG_HZ))
-    short_hz = float(np.interp(snr_db, _BW_SNR_DB, _BW_SHORT_HZ))
-    t = (_luma_pixel_ms(spec) - _SHORT_PIXEL_MS) / (_LONG_PIXEL_MS - _SHORT_PIXEL_MS)
-    return short_hz + float(np.clip(t, 0.0, 1.0)) * (long_hz - short_hz)
 
 
 def _layout(spec: ModeSpec) -> tuple[str, list[tuple[float, float]]] | None:
@@ -382,20 +340,19 @@ def _noise_level(x: NDArray) -> float:
     return float(np.median(np.abs(d))) * 1.4826 / np.sqrt(6.0) + 1e-3
 
 
-def _row_sigma(x: NDArray, vertical: bool = False) -> NDArray:
+def _row_sigma(x: NDArray) -> NDArray:
     """Return the noise level of each row of planes ``x`` (rows, cols, channels).
 
     The image-wide level comes from vertical second differences, since
-    lines carry independent noise. A row's relative level comes from
-    horizontal differences, which a horizontal edge does not raise.
+    lines carry independent noise. A row's relative level is the larger of
+    its horizontal differences, which a horizontal edge does not raise, and
+    its disagreement with both neighbours (``_vertical_ratio``).
     """
     if x.shape[0] < 3:
         return np.full(x.shape[0], 1.0)
     level = _noise_level(x)
     rough = np.median(np.abs(np.diff(x, axis=1)).reshape(x.shape[0], -1), axis=1)
-    ratio = rough / (float(np.median(rough)) + 1e-9)
-    if vertical:
-        ratio = np.maximum(ratio, _vertical_ratio(x))
+    ratio = np.maximum(rough / (float(np.median(rough)) + 1e-9), _vertical_ratio(x))
     return np.asarray(level * np.where(ratio > _ROW_GATE, ratio, 1.0))
 
 
@@ -409,36 +366,34 @@ def _nlm(
     h: float,
     cancelled: Cancel,
     *,
-    search: int | tuple[int, int] = _SEARCH,
+    floor: float,
+    noise: NDArray,
+    search: int = _SEARCH,
     guide: NDArray | None = None,
-    floor: float = 1.0,
-    noise: NDArray | None = None,
 ) -> NDArray | None:
     """Non-local means over planes ``x`` (rows, cols, channels).
 
     ``sigma`` is the noise level of each row. Patches are compared on
     ``guide`` (default ``x``). Each pixel's weight falls with patch
     distance beyond the expected noise and with the noise of its row,
-    times its own in ``noise`` (``_relative_noise``) if given.
+    times its own in ``noise`` (``_relative_noise``). ``floor`` is
+    ``_LUMA_FLOOR`` or ``_CHROMA_FLOOR``.
     Return ``None`` if cancelled.
     """
     g = x if guide is None else guide
     rows, cols, _ = x.shape
-    sy, sx = (search, search) if isinstance(search, int) else search
-    s = max(sy, sx)
-    var = np.repeat((sigma**2)[:, None], cols, axis=1)
-    if noise is not None:
-        var = var * noise
+    s = search
+    var = np.repeat((sigma**2)[:, None], cols, axis=1) * noise
     var_patch = _box(var, _PATCH)
     px = np.pad(x, ((s, s), (s, s), (0, 0)), mode="reflect")
     pg = np.pad(g, ((s, s), (s, s), (0, 0)), mode="reflect")
     pv = np.pad(var, s, mode="reflect")
     num = np.zeros_like(x)
     den = np.zeros((rows, cols))
-    for dy in range(-sy, sy + 1):
+    for dy in range(-s, s + 1):
         if cancelled():
             return None
-        for dx in range(-sx, sx + 1):
+        for dx in range(-s, s + 1):
             win = (slice(s + dy, s + dy + rows), slice(s + dx, s + dx + cols))
             dist = _box(((g - pg[win]) ** 2).sum(axis=-1), _PATCH) / g.shape[-1]
             vq = pv[win]
@@ -538,9 +493,8 @@ def _repair_scans(x: NDArray) -> tuple[NDArray, NDArray]:
     return out, bad
 
 
-def _denoise_rgb(planes: NDArray, cancelled: Cancel, vertical: bool = False,
-                 rebuilt: NDArray | None = None, sharpen: float = 0.0,
-                 noise: NDArray | None = None) -> NDArray | None:
+def _denoise_rgb(planes: NDArray, cancelled: Cancel, rebuilt: NDArray, sharpen: float,
+                 noise: NDArray) -> NDArray | None:
     """Denoise R, G, B planes in a luma / colour-difference basis.
 
     ``rebuilt`` marks rows with a scan ``_repair_scans`` rebuilt: an
@@ -550,11 +504,9 @@ def _denoise_rgb(planes: NDArray, cancelled: Cancel, vertical: bool = False,
     """
     x = planes @ _OPPONENT.T
     luma, chroma = x[..., :1], x[..., 1:]
-    s_luma = _row_sigma(luma, vertical)
-    s_chroma = _row_sigma(chroma, vertical)
-    if rebuilt is not None and rebuilt.any():
-        s_luma = np.where(rebuilt, s_luma * _SCAN_DISTRUST, s_luma)
-        s_chroma = np.where(rebuilt, s_chroma * _SCAN_DISTRUST, s_chroma)
+    s_luma, s_chroma = _row_sigma(luma), _row_sigma(chroma)
+    s_luma = np.where(rebuilt, s_luma * _SCAN_DISTRUST, s_luma)
+    s_chroma = np.where(rebuilt, s_chroma * _SCAN_DISTRUST, s_chroma)
     y = _nlm(luma, s_luma, _LUMA_H, cancelled, floor=_LUMA_FLOOR, noise=noise)
     # Compare colour patches on luma too, scaled to the colour noise level.
     scale = float(np.median(s_chroma) / np.median(s_luma))
@@ -584,12 +536,11 @@ def _sharpen(raw: NDArray, smooth: NDArray, amount: float) -> NDArray:
     if amount > 0:
         blur = ndimage.gaussian_filter1d(out, _UNSHARP_SIGMA, axis=1, mode="nearest")
         detail = out - blur
-        if _UNSHARP_GATE > 0:
-            # Only at edges well above the noise left after smoothing.
-            noise = 1.4826 * float(np.median(np.abs(raw - smooth))) + 1e-6
-            step = np.abs(ndimage.sobel(blur[..., 0], axis=1))[..., None] / 4.0
-            gate = np.clip((step - _UNSHARP_GATE * noise) / (_UNSHARP_GATE * noise), 0.0, 1.0)
-            detail = detail * gate
+        # Only at edges well above the noise left after smoothing.
+        noise = 1.4826 * float(np.median(np.abs(raw - smooth))) + 1e-6
+        step = np.abs(ndimage.sobel(blur[..., 0], axis=1))[..., None] / 4.0
+        gate = np.clip((step - _UNSHARP_GATE * noise) / (_UNSHARP_GATE * noise), 0.0, 1.0)
+        detail = detail * gate
         out = out + amount * detail
     return out
 
@@ -602,8 +553,6 @@ def _despot(c: NDArray, sigma: NDArray) -> NDArray:
     spot with no similar patch nearby (an FM click in a colour scan), and
     a saturated spot reads as picture content.
     """
-    if _DESPOT <= 0:
-        return c
     med = ndimage.median_filter(c, size=(5, 5, 1), mode="nearest")
     dev = np.sqrt(((c - med) ** 2).sum(-1))
     spot = dev > _DESPOT * sigma[:, None] * np.sqrt(c.shape[-1])
@@ -620,8 +569,6 @@ def _restore_saturation(noisy: NDArray, clean: NDArray, sigma: NDArray,
     neighbourhood, the noisy planes' energy less the noise's is the colour
     really there; ``clean`` is scaled up towards it.
     """
-    if not _SAT_RESTORE:
-        return clean
     margin, max_gain = setting
     k = noisy.shape[-1]
     e_noisy = _box((noisy**2).sum(-1), _SAT_WINDOW // 2)
@@ -634,18 +581,17 @@ def _restore_saturation(noisy: NDArray, clean: NDArray, sigma: NDArray,
 
 
 def _denoise_ycc(
-    y: NDArray, cr: NDArray, cb: NDArray, cancelled: Cancel, vertical: bool = False,
-    centre: float = 128.0, sharpen: float = 0.0,
-    noise: tuple[NDArray, NDArray] | None = None,
+    y: NDArray, cr: NDArray, cb: NDArray, cancelled: Cancel, centre: float, sharpen: float,
+    noise: tuple[NDArray, NDArray],
 ) -> tuple[NDArray, NDArray, NDArray] | None:
     """Denoise a full-height luma plane and half-height Cr, Cb planes
     (colour differences around ``centre``). ``noise`` is the relative
     noise of the luma pixels and of the colour pixels (``_relative_noise``)."""
-    ny, nc = noise if noise is not None else (None, None)
-    yd = _nlm(y[..., None], _row_sigma(y[..., None], vertical), _LUMA_H, cancelled,
+    ny, nc = noise
+    yd = _nlm(y[..., None], _row_sigma(y[..., None]), _LUMA_H, cancelled,
               floor=_LUMA_FLOOR, noise=ny)
     c = np.stack([cr, cb], axis=-1)
-    s_c = _row_sigma(c, vertical)
+    s_c = _row_sigma(c)
     cd = _nlm(c, s_c, _CHROMA_H, cancelled, search=_HALF_CHROMA_SEARCH, floor=_CHROMA_FLOOR,
               noise=nc)
     if yd is None or cd is None:
@@ -690,7 +636,7 @@ def _demodulate_steps(
     if not np.isfinite(snr):
         snr = 0.0
     steps = baseband_steps(
-        audio, fs, bandwidth_hz=restore_bandwidth(snr, spec), offset_hz=offset_hz
+        audio, fs, bandwidth_hz=demod_bandwidth_for_snr(snr, spec), offset_hz=offset_hz
     )
     return float(snr), steps
 
@@ -700,23 +646,24 @@ def _picture_reads(
 ) -> list[tuple[NDArray, NDArray]]:
     """Read the scans of ``got`` again with the wider lowpass the picture is made from.
 
-    Return each scan's pixel values and signal powers. ``got`` keeps the narrower reads that the models were trained on.
+    Return each scan's pixel values and signal powers. ``got`` keeps the
+    narrower reads that the models were trained on.
     """
     widen = np.interp(_luma_pixel_ms(spec), (_SHORT_PIXEL_MS, _LONG_PIXEL_MS), _PICTURE_WIDEN)
-    bandwidth = min(_PICTURE_MAX_HZ, float(widen) * restore_bandwidth(got.snr, spec))
+    bandwidth = min(_PICTURE_MAX_HZ, float(widen) * demod_bandwidth_for_snr(got.snr, spec))
     steps = baseband_steps(audio, fs, bandwidth_hz=bandwidth, offset_hz=offset_hz)
     return _read_planes(steps, step_frequency(steps, fs), fs, got.starts, list(got.scans),
                         spec.width, got.snr)
 
 
-def _with_grain(smooth: NDArray, raw: NDArray, noise: NDArray, vertical: bool) -> NDArray:
+def _with_grain(smooth: NDArray, raw: NDArray, noise: NDArray) -> NDArray:
     """Put ``_KEEP_GRAIN`` of what smoothing took from ``raw`` back into ``smooth``.
 
     Both are (rows, cols, channels). Rows noisier than the image and pixels
     read in a fade (``noise``, ``_relative_noise``) get less back, so bursts
     and FM clicks stay smoothed.
     """
-    sigma = _row_sigma(raw, vertical)
+    sigma = _row_sigma(raw)
     row = np.minimum(np.median(sigma) / sigma, 1.0) ** 2
     share = _KEEP_GRAIN * row[:, None] * np.minimum(1.0 / noise, 1.0)
     return np.asarray(smooth + share[..., None] * (raw - smooth))
@@ -793,7 +740,7 @@ def read_scans(
         if shifted is not None:
             s = shifted
     read = _read_planes(steps, inst, fs, s, scans, spec.width, snr)
-    if family == "rgb" and _ALIGN and len(starts) >= _ALIGN_MIN_LINES:
+    if family == "rgb" and len(starts) >= _ALIGN_MIN_LINES:
         # A colour that is off is re-read at its own time, not resampled.
         shifts = _scan_shifts(np.stack([p for p, _ in read], axis=-1))
         moved = [abs(px) >= _ALIGN_MIN_PX for px in shifts]
@@ -814,7 +761,6 @@ def restore_image(
     snr_db: float,
     *,
     cancel: Cancel | None = None,
-    row_check: bool = True,
     steer: bool = False,
     reads: list[ScanReads] | None = None,
     sharp: bool = True,
@@ -828,16 +774,15 @@ def restore_image(
 
     Return RGB rows ``(lines × rows_per_line, width, 3)``, or ``None`` if
     the mode has no layout, there are fewer than two lines, or ``cancel``
-    returns true. With ``row_check`` (the default), rows that disagree with
-    both neighbours count as noisier, so the denoiser rebuilds them more
-    from the rows around them. With ``steer``, LineNet (``open_sstv.ml``)
-    moves each line's start to where its picture sits, which on multipath
-    channels is the stronger path rather than the first; without shipped
-    weights it does nothing. ``reads``, when given, gets the ``ScanReads``
-    the picture was made from (for ``ml.audio_planes``). ``sharp`` (the
-    default) reads the picture with a wider lowpass and keeps some of its
-    grain, for viewing; without it, the picture is smoother, as the text
-    models were trained on.
+    returns true. Rows that disagree with both neighbours count as noisier,
+    so the denoiser rebuilds them more from the rows around them. With
+    ``steer``, LineNet (``open_sstv.ml``) moves each line's start to where
+    its picture sits, which on multipath channels is the stronger path
+    rather than the first; without shipped weights it does nothing.
+    ``reads``, when given, gets the ``ScanReads`` the picture was made from
+    (for ``ml.audio_planes``). ``sharp`` (the default) reads the picture
+    with a wider lowpass and keeps some of its grain, for viewing; without
+    it, the picture is smoother, as the text models were trained on.
     """
     cancelled: Cancel = cancel or (lambda: False)
     got = read_scans(audio, fs, spec, starts, offset_hz, snr_db, steer=steer)
@@ -846,43 +791,39 @@ def restore_image(
     if reads is not None:
         reads.append(got)
     if not sharp:
-        return smooth_picture(got, spec, cancel=cancel, row_check=row_check)
+        return smooth_picture(got, spec, cancel=cancel)
     planes, powers = list(got.planes), list(got.powers)
     # The colour scans of Robot 36 and PD stay at the narrower cutoff.
     colour = {"rgb": (), "pd": (1, 2)}.get(got.family, (1,))
     for i, (plane, power) in enumerate(_picture_reads(audio, fs, spec, got, offset_hz)):
         if i not in colour:
             planes[i], powers[i] = plane, power
-    return _compose(got, spec, planes, powers, cancelled, row_check, sharp=True)
+    return _compose(got, spec, planes, powers, cancelled, sharp=True)
 
 
 def smooth_picture(
-    got: ScanReads, spec: ModeSpec, *, cancel: Cancel | None = None, row_check: bool = True
+    got: ScanReads, spec: ModeSpec, *, cancel: Cancel | None = None
 ) -> NDArray[np.uint8] | None:
     """Make the smoother picture the text models were trained on from ``got``.
 
-    ``cancel`` and ``row_check`` are as in ``restore_image``.
+    ``cancel`` is as in ``restore_image``.
     """
     return _compose(got, spec, list(got.planes), list(got.powers), cancel or (lambda: False),
-                    row_check, sharp=False)
+                    sharp=False)
 
 
 def _compose(
     got: ScanReads, spec: ModeSpec, planes: list[NDArray], powers: list[NDArray],
-    cancelled: Cancel, row_check: bool, sharp: bool,
+    cancelled: Cancel, sharp: bool,
 ) -> NDArray[np.uint8] | None:
-    """Denoise ``planes`` (signal powers ``powers``) and return RGB rows; keep grain if ``sharp``."""
+    """Denoise ``planes`` (powers ``powers``) into RGB rows, with some grain if ``sharp``."""
     family, snr = got.family, got.snr
     if family == "rgb":
-        stacked = np.stack(planes, axis=-1)
-        rebuilt = None
-        if row_check and _SCAN_REPAIR:
-            stacked, bad = _repair_scans(stacked)
-            rebuilt = bad.any(axis=1)
-        rgb = _denoise_rgb(stacked, cancelled, row_check, rebuilt, _sharpen_amount(snr),
-                           _relative_noise(powers))
+        stacked, bad = _repair_scans(np.stack(planes, axis=-1))
+        noise = _relative_noise(powers)
+        rgb = _denoise_rgb(stacked, cancelled, bad.any(axis=1), _sharpen_amount(snr), noise)
         if rgb is not None and sharp:
-            rgb = _with_grain(rgb, stacked, _relative_noise(powers), row_check)
+            rgb = _with_grain(rgb, stacked, noise)
     else:
         if family == "pd":
             y0, cr, cb, y1 = planes
@@ -902,13 +843,14 @@ def _compose(
             fill = cb[-1:] if cb.shape[0] else np.full_like(cr[:1], centre)
             cb = np.concatenate([cb, fill])
             pb = np.concatenate([pb, pr[-1:]])
-        noise = (_relative_noise([py]), _relative_noise([pr, pb]))
-        ycc = _denoise_ycc(y, cr, cb, cancelled, row_check, centre, _sharpen_amount(snr), noise)
+        y_noise = _relative_noise([py])
+        ycc = _denoise_ycc(y, cr, cb, cancelled, centre, _sharpen_amount(snr),
+                           (y_noise, _relative_noise([pr, pb])))
         if ycc is None:
             return None
         yd, crd, cbd = ycc
         if sharp:  # Luma only: the half-height colour is noisier and adds no sharpness.
-            yd = _with_grain(yd[..., None], y[..., None], noise[0], row_check)[..., 0]
+            yd = _with_grain(yd[..., None], y[..., None], y_noise)[..., 0]
         rows = yd.shape[0]
         crd, cbd = _rows2(crd, rows) - centre, _rows2(cbd, rows) - centre
         rgb = np.stack(
@@ -921,6 +863,6 @@ def _compose(
 
 
 __all__ = [
-    "ScanReads", "demodulate", "image_snr", "read_scans", "restore_bandwidth", "restore_image",
+    "ScanReads", "demodulate", "image_snr", "read_scans", "restore_image",
     "smooth_picture",
 ]

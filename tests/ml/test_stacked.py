@@ -52,9 +52,9 @@ def test_letters_the_readers_disagree_on_are_marked_unsure() -> None:
 
 
 def test_a_line_read_inside_a_column_gives_way_to_it() -> None:
-    col = textnet.TextRead("KG5JJ", (290, 40, 314, 227), 1.0, 0.0, 1.0, 1.0)
-    inside = textnet.TextRead("55", (288, 100, 316, 130), 0.4, -2.0, 0.0, 0.2)
-    beside = textnet.TextRead("CQ SSTV", (20, 100, 200, 130), 0.95, -0.3, 1.0, 0.9)
+    col = textnet.TextRead("KG5JJ", (290, 40, 314, 227), 1.0)
+    inside = textnet.TextRead("55", (288, 100, 316, 130), 0.4)
+    beside = textnet.TextRead("CQ SSTV", (20, 100, 200, 130), 0.95)
     assert textnet.with_stacked([inside, beside], [col]) == [beside, col]
 
 

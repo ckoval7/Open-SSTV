@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from open_sstv.core.callsign import classify, is_callsign, normalize, repairs, score
+from open_sstv.core.callsign import classify, is_callsign, normalize, score
 
 # Calls read off on-air decodes, plus common shapes from around the world.
 CALLS = ["K1FRA", "KS4YX", "VE2JCW", "KDØYTE", "K9NYO", "K1LNF", "VA3RTG", "AEØBE", "KAØRG",
@@ -35,11 +35,6 @@ def test_slashed_zero_normalizes() -> None:
 ])
 def test_classify(text: str, kind: str) -> None:
     assert classify(text).kind == kind
-
-
-def test_repairs_fix_confusable_characters() -> None:
-    assert "K1FRA" in repairs("KIFRA")
-    assert "K9NYO" in repairs("K9NY0") or "K9NY0" in repairs("K9NY0")
 
 
 def test_score_prefers_ham_text_over_noise() -> None:

@@ -79,7 +79,7 @@ def target(info: dict, shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
 
 
 def planes(path: Path):
-    """The picture's audio planes (``det_planes``), or None."""
+    """The picture's audio planes (``make_data --planes``), or None."""
     p = path.with_name(path.name[: -len(".png")] + ".det.npz")
     if not p.exists():
         return None
@@ -172,7 +172,7 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--init", help="fine-tune these exported weights (.npz) instead of starting fresh")
-    ap.add_argument("--audio", action="store_true", help="audio planes as extra input (``det_planes``)")
+    ap.add_argument("--audio", action="store_true", help="audio planes as extra input (``make_data --planes``)")
     ap.add_argument("--drop-audio", type=float, default=0.2, help="share of pictures trained without it")
     ap.add_argument("--drop-picture", type=float, default=0.0,
                     help="share of pictures with audio trained blind, their picture planes zeroed")
