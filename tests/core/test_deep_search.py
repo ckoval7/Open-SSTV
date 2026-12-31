@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import threading
+import tracemalloc
 
 import numpy as np
 import pytest
 from PIL import Image
 from scipy.signal import hilbert, resample
 
-from open_sstv.core.deep_search import _extent, deep_search
+from open_sstv.core import deep_search as ds
+from open_sstv.core.deep_search import _extent, _filtered, deep_search
+from open_sstv.core.dsp_utils import sstv_bandpass
 from open_sstv.core.encoder import encode
 from open_sstv.core.modes import MODE_TABLE, Mode
+from open_sstv.core.sync_detect import SyncLock
 
 FS = 48_000
 #: PySSTV's VIS: 300 + 10 + 300 ms leader/break, then ten 30 ms bits.
@@ -108,6 +112,59 @@ def test_every_image_in_a_recording() -> None:
         (Mode.PD_50, "sync", True),
     ]
     assert found[0].start_s < found[1].start_s
+
+
+def test_header_before_a_stronger_one_is_found() -> None:
+    """A mistuned header used to be skipped if one on frequency came later."""
+    first, _ = _audio(Mode.ROBOT_36)
+    first = _noisy(np.concatenate((_gap(2), first)), 10.0, offset_hz=100.0)
+    second, _ = _audio(Mode.ROBOT_36)
+    second = _noisy(np.concatenate((_gap(2), second, _gap(2))), 10.0, seed=2)
+    found = deep_search(np.concatenate((first, second)), FS)
+    assert [(f.source, f.complete) for f in found] == [("vis", True)] * 2
+
+
+def test_search_goes_on_after_a_lock_that_is_no_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A false lock early in a long recording must not end the search."""
+    real = ds.detect_line_sync
+    calls: list[int] = []
+
+    def fake(x: np.ndarray, fs: int, **kw: bool) -> SyncLock | None:
+        calls.append(x.size)
+        if len(calls) == 1:
+            return SyncLock(Mode.MARTIN_M1, 0.0, 0.446446 * fs, 0.0, 100, 9.5, 0.0)
+        return real(x, fs, **kw)
+
+    monkeypatch.setattr(ds, "detect_line_sync", fake)
+    monkeypatch.setattr(ds, "_WINDOW_S", 40.0)
+    pcm, vis_end = _audio(Mode.ROBOT_36)
+    x = _noisy(np.concatenate((_gap(45), pcm[vis_end:], _gap(2))), 6.0)
+    found = deep_search(x, FS, station_ids=False)
+    assert [(f.mode, f.source) for f in found] == [(Mode.ROBOT_36, "sync")]
+
+
+def test_filtering_in_pieces_matches_the_whole() -> None:
+    x = np.random.default_rng(3).normal(size=8 * FS)
+    whole = sstv_bandpass(x, FS)
+    for lo, hi in ((0, 3 * FS), (3 * FS, 5 * FS), (5 * FS, 8 * FS)):
+        np.testing.assert_allclose(_filtered(x, FS, lo, hi), whole[lo:hi], atol=1e-6)
+
+
+def test_memory_does_not_grow_with_the_recording(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The whole file used to be filtered at once, about 200 MB a minute."""
+    monkeypatch.setattr(ds, "_WINDOW_S", 60.0)
+    rng = np.random.default_rng(4)
+
+    def peak(minutes: int) -> int:
+        x = rng.normal(0.0, 0.02, minutes * 60 * FS).astype(np.float32)
+        tracemalloc.start()
+        try:
+            deep_search(x, FS)
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    assert peak(3) < 1.1 * peak(1)
 
 
 def test_restart_ends_the_image_before_it() -> None:

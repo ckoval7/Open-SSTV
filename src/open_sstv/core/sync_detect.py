@@ -266,29 +266,31 @@ def _deep_fold(
     med = float(np.median(track))
     pad = shift_max + width
     padded = np.concatenate((np.full(pad, med), track, np.full(pad + width, med)))
-    phases = np.arange(-shift_max, width + shift_max) + pad
+    n_phases = width + 2 * shift_max
+    # A row of ``lines`` is the audio around one line start.
+    lines = np.lib.stride_tricks.sliding_window_view(padded, n_phases)
     # profiles[b, c, φ]: block b folded at coarse period c, with phases
     # φ ∈ [−shift_max, width + shift_max) so that shifted profiles stay in range.
-    profiles = np.empty((n_blocks, coarse.size, phases.size))
+    profiles = np.empty((n_blocks, coarse.size, n_phases))
     for b in range(n_blocks):
         k = np.arange(b * nb, min(n, (b + 1) * nb))
         starts = np.round(np.outer(1.0 + coarse, k) * p).astype(int)
-        idx = starts[:, :, None] + phases[None, None, :]
-        profiles[b] = padded[np.minimum(idx, padded.size - 1)].sum(axis=1)
+        profiles[b] = lines[starts + pad - shift_max].sum(axis=1)
     nearest = np.clip(np.round((fine + _PERIOD_SPAN) / d_coarse).astype(int), 0, coarse.size - 1)
     shifts = np.round(np.outer(fine - coarse[nearest], k_mid) * p).astype(int)
     # Each fine period: Σ_b profiles[b, nearest, shift_max + shift_b + φ].
-    phi = np.arange(width)
-    b_idx = np.arange(n_blocks)[None, :, None]
-    c_idx = nearest[:, None, None]
-    taps = shift_max + shifts[:, :, None] + phi[None, None, :]
-    folds = profiles[b_idx, c_idx, taps].sum(axis=1) / n
+    # Add one block at a time: indexing them all at once took over 500 MB.
+    folds = np.zeros((fine.size, width))
+    for b in range(n_blocks):
+        shifted = np.lib.stride_tricks.sliding_window_view(profiles[b], width, axis=1)
+        folds += shifted[nearest, shift_max + shifts[:, b]]
+    folds /= n
     med_f = np.median(folds, axis=1)
-    mad_f = np.median(np.abs(folds - med_f[:, None]), axis=1) * 1.4826
     peak = folds.argmax(axis=1)
     contrast = folds[np.arange(fine.size), peak] - med_f
     best = int(np.argmax(contrast))
-    z = float(contrast[best] / (mad_f[best] + 1e-12))
+    mad = float(np.median(np.abs(folds[best] - med_f[best]))) * 1.4826
+    z = float(contrast[best] / (mad + 1e-12))
     return z, float(contrast[best]), int(peak[best]), p * (1.0 + float(fine[best])), n
 
 
@@ -333,11 +335,13 @@ def detect_line_sync(
     Return a ``SyncLock`` or ``None`` for invalid or insufficient audio,
     low fold significance, or a tone outside the allowed tuning range.
     """
-    arr = np.asarray(filtered, dtype=np.float64)
+    arr = np.asarray(filtered)
     if arr.ndim != 1 or fs < 1000 or arr.size == 0:
         return None
+    if not np.issubdtype(arr.dtype, np.floating):
+        arr = arr.astype(np.float64)
     g = gcd(int(fs), _DETECT_FS)
-    dec = signal.resample_poly(arr, _DETECT_FS // g, int(fs) // g)
+    dec = signal.resample_poly(arr, _DETECT_FS // g, int(fs) // g).astype(np.float64)
     total_ms = dec.size * 1000.0 / _DETECT_FS
     candidates = _candidate_modes()
     # Include every mode before comparing folds. With too few lines for
@@ -346,14 +350,17 @@ def detect_line_sync(
     if total_ms < (min_lines + 1) * max(s.line_time_ms for s in candidates):
         return None
     analytic = analytic_signal(dec)
-    banks = {off: _ScoreBank(analytic, _DETECT_FS, off) for off in _OFFSETS_HZ}
+    # One offset's running sums at a time: they are large, the tracks small.
+    shapes = {(s.sync_pulse_ms, s.sync_porch_ms) for s in candidates}
     tracks: dict[tuple[float, float, float], NDArray] = {}
+    for trial in _OFFSETS_HZ:
+        bank = _ScoreBank(analytic, _DETECT_FS, trial)
+        for shape in shapes:
+            tracks[(*shape, trial)] = bank.track(*shape)
+        del bank
 
     def track(spec: ModeSpec, off: float) -> NDArray:
-        key = (spec.sync_pulse_ms, spec.sync_porch_ms, off)
-        if key not in tracks:
-            tracks[key] = banks[off].track(spec.sync_pulse_ms, spec.sync_porch_ms)
-        return tracks[key]
+        return tracks[(spec.sync_pulse_ms, spec.sync_porch_ms, off)]
 
     # Choose each mode's offset at its nominal period, then hold the
     # offset fixed during the period search (slant).

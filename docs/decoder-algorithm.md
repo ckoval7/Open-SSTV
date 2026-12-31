@@ -212,7 +212,13 @@ order. The default CLI
 path, ``decode_wav``, returns at most one image and requires a full line
 grid. If no known VIS is present, it searches overlapping 12 s windows.
 
-1. Scan the recording with ``detect_vis_afc`` at weak-signal thresholds.
+Audio is filtered in 30 s pieces with 1 s of context on each side, so
+memory use depends on the 330 s fold window, not on the length of the
+recording.
+
+1. Scan the recording with ``detect_vis_afc`` at weak-signal thresholds,
+   in 30 s windows that overlap by 2 s. Short windows also keep a strong
+   header from hiding a weaker one before it.
    For each known VIS code, check for sync in the first 64 lines.
    The run starting at line zero must reach a significance of 4.5.
    On air, valid headers at −8 dB SNR in a 2500 Hz bandwidth scored
@@ -226,8 +232,10 @@ grid. If no known VIS is present, it searches overlapping 12 s windows.
    Two stations can overlap.
 3. Search each uncovered interval of at least 10 s with
    ``detect_line_sync(deep=True)``. Fold all available lines in windows
-   of up to 330 s with 50 % overlap. After each detection, search the
-   remaining audio on either side of the image.
+   of up to 330 s with 50 % overlap. Look for the image within its own
+   length of the window that locked. If there is none, go on to the next
+   window. After each detection, search the remaining audio on either
+   side of the image.
 
 ### Clock drift over a long recording
 
