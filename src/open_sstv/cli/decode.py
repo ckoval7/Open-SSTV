@@ -33,7 +33,7 @@ from open_sstv.core.decoder import decode_wav
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="sstv-app-decode",
+        prog="open-sstv-decode",
         description=(
             "Decode an SSTV WAV file into an image. The mode is detected "
             "automatically from the VIS header. Returns a non-zero exit "
@@ -96,7 +96,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _read_wav(path: Path) -> tuple[np.ndarray, int]:
-    """Load a WAV file as a mono float64 buffer plus its sample rate.
+    """Load a WAV file as a mono float32 buffer plus its sample rate.
 
     Thin wrapper around ``open_sstv.audio.file_io.load_audio_file`` kept
     for backwards compatibility with any external callers that imported
@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if not args.wav.exists():
-        print(f"sstv-app-decode: input not found: {args.wav}", file=sys.stderr)
+        print(f"open-sstv-decode: input not found: {args.wav}", file=sys.stderr)
         return 1
 
     try:
@@ -120,11 +120,11 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, EOFError, wave.Error) as exc:
         # v0.6.14 audit (CLI low): EOFError (empty .wav from stdlib wave)
         # used to escape as a traceback.
-        print(f"sstv-app-decode: failed to read WAV: {exc}", file=sys.stderr)
+        print(f"open-sstv-decode: failed to read audio: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         # FLAC input without the optional ``soundfile`` package.
-        print(f"sstv-app-decode: {exc}", file=sys.stderr)
+        print(f"open-sstv-decode: {exc}", file=sys.stderr)
         return 1
 
     if args.deep:
@@ -133,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     result = decode_wav(samples, fs)
     if result is None:
         print(
-            "sstv-app-decode: no SSTV header found, or unsupported mode",
+            "open-sstv-decode: no SSTV header found, or unsupported mode",
             file=sys.stderr,
         )
         _print_fsk_scan(samples, fs, args.quiet)
@@ -154,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.quiet:
         print(
-            f"sstv-app-decode: wrote {args.output} "
+            f"open-sstv-decode: wrote {args.output} "
             f"(mode={result.mode.value}, vis=0x{result.vis_code:02x}, "
             f"size={result.image.size[0]}x{result.image.size[1]})"
         )
@@ -172,16 +172,16 @@ def _print_text(image: object, path: Path, station_ids: object) -> None:
     ids = [s for s in station_ids if isinstance(s, StationId)]  # type: ignore[attr-defined]
     reads = read_picture_text(image, ids)
     if reads is None:
-        print("sstv-app-decode: text reading unavailable (model weights missing)",
+        print("open-sstv-decode: text reading unavailable (model weights missing)",
               file=sys.stderr)
         return
     for r in reads.shown:
         note = f", matches the {r.id_match} station ID" if r.id_match else ""
         unsure = ", ? marks unsure characters" if r.marked != r.text else ""
-        print(f"sstv-app-decode: text on {path.name}: \"{r.marked}\" "
+        print(f"open-sstv-decode: text on {path.name}: \"{r.marked}\" "
               f"(confidence {r.confidence:.2f}{note}{unsure})")
     if not reads.shown:
-        print(f"sstv-app-decode: no text read with confidence on {path.name}")
+        print(f"open-sstv-decode: no text read with confidence on {path.name}")
 
 
 def _describe_id(sid: object) -> str:
@@ -202,7 +202,7 @@ def _print_fsk_scan(samples: np.ndarray, fs: int, quiet: bool) -> None:
     from open_sstv.core.station_id import scan_fsk_ids  # noqa: PLC0415
 
     for sid in scan_fsk_ids(samples, fs):
-        print(f"sstv-app-decode: station ID at {sid.start_s:.1f} s: {_describe_id(sid)}")
+        print(f"open-sstv-decode: station ID at {sid.start_s:.1f} s: {_describe_id(sid)}")
 
 
 def _default_output(mode_name: str) -> Path:
@@ -216,7 +216,7 @@ def _save(image: object, path: Path) -> bool:
         path.parent.mkdir(parents=True, exist_ok=True)
         image.save(path)  # type: ignore[attr-defined]
     except (OSError, ValueError) as exc:
-        print(f"sstv-app-decode: failed to write image: {exc}", file=sys.stderr)
+        print(f"open-sstv-decode: failed to write image: {exc}", file=sys.stderr)
         return False
     return True
 
@@ -233,7 +233,7 @@ def _main_deep(args: argparse.Namespace, samples: np.ndarray, fs: int) -> int:
         planes = wants_audio()
     found = deep_search(samples, fs, steer=args.steer, audio_planes=planes)
     if not found:
-        print("sstv-app-decode: no SSTV image found", file=sys.stderr)
+        print("open-sstv-decode: no SSTV image found", file=sys.stderr)
         _print_fsk_scan(samples, fs, args.quiet)
         return 1
     base = args.output or _default_output(found[0].mode.value)
@@ -247,12 +247,12 @@ def _main_deep(args: argparse.Namespace, samples: np.ndarray, fs: int) -> int:
                 f"lines {img.first_row}–{img.first_row + img.lines} of {height}"
             )
             print(
-                f"sstv-app-decode: wrote {path} (mode={img.mode.value}, "
+                f"open-sstv-decode: wrote {path} (mode={img.mode.value}, "
                 f"from {'VIS' if img.source == 'vis' else 'line sync'} at "
                 f"{img.start_s:.1f} s, {rows})"
             )
             for sid in img.station_ids:
-                print(f"sstv-app-decode: station ID after {path.name}: {_describe_id(sid)}")
+                print(f"open-sstv-decode: station ID after {path.name}: {_describe_id(sid)}")
         if args.read_text:
             from open_sstv.ml.text_reading import attach_reading  # noqa: PLC0415
 

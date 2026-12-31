@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Unit tests for the ``sstv-app-decode`` CLI.
+"""Unit tests for the ``open-sstv-decode`` CLI.
 
 Same approach as ``test_encode.py``: drive ``main()`` directly with
 synthetic argv lists, and round-trip through the encode CLI's WAV
@@ -124,7 +124,18 @@ def test_cli_empty_wav_is_clean_error(
     empty.write_bytes(b"")
     rc = decode_main([str(empty), "-o", str(tmp_path / "out.png")])
     assert rc == 1
-    assert "failed to read WAV" in capsys.readouterr().err
+    assert "failed to read audio" in capsys.readouterr().err
+
+
+def test_cli_corrupt_flac_is_clean_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pytest.importorskip("soundfile")
+    bad = tmp_path / "bad.flac"
+    bad.write_bytes(b"this is not a flac file")
+    assert decode_main([str(bad), "-o", str(tmp_path / "out.png")]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("open-sstv-decode: failed to read audio")
 
 
 def test_cli_missing_soundfile_is_clean_error(
