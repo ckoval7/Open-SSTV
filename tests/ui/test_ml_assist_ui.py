@@ -470,3 +470,26 @@ def test_labels_never_overlap_however_crowded() -> None:
         assert tags
         assert not any(a.intersects(b) for a, b in combinations(tags, 2))
         assert all(QRect(0, 0, 320, 256).contains(t) for t in tags)
+
+
+def test_gallery_makes_room_for_a_callsign_read_after_the_image(qtbot) -> None:
+    from PySide6.QtWidgets import QApplication
+
+    gallery = ImageGalleryWidget()
+    qtbot.addWidget(gallery)
+    gallery.resize(560, 190)
+    gallery.show()
+
+    def fits(row: int) -> bool:
+        QApplication.processEvents()
+        ix = gallery._model.index(row, 0)
+        return gallery.visualRect(ix).height() >= gallery.sizeHintForIndex(ix).height()
+
+    first = gallery.add_image(Image.new("RGB", (320, 256)), Mode.MARTIN_M2)
+    assert fits(0)
+    gallery.set_text(first, None, "K3ABC")
+    assert fits(0)
+    second = gallery.add_image(Image.new("RGB", (320, 256)), Mode.ROBOT_36)
+    assert fits(0) and fits(1)
+    gallery.set_station_call(second, "W1XYZ")
+    assert fits(0) and fits(1)

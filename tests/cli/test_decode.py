@@ -304,6 +304,27 @@ def test_cli_read_text_prints_confident_lines(
     assert 'text on out.png: "CQ DE K3ABC"' in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(("chars", "shown", "explained"),
+                         [((0.9,) * 5, '"K1ABC"', False),
+                          ((0.9, 0.9, 0.9, 0.9, 0.2), '"K1AB?"', True)])
+def test_cli_explains_question_marks_only_when_there_are_some(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    chars: tuple[float, ...], shown: str, explained: bool,
+) -> None:
+    from open_sstv.cli import decode
+    from open_sstv.ml.text_reading import PictureText
+    from open_sstv.ml.textnet import TextRead
+
+    read = TextRead("K1ABC", (0, 0, 50, 20), 0.6, None, chars)
+    assert not read.confident
+    monkeypatch.setattr("open_sstv.ml.text_reading.read_picture_text",
+                        lambda *a, **k: PictureText((read,)))
+    decode._print_text(None, Path("o.png"), ())
+    out = capsys.readouterr().out
+    assert shown in out
+    assert ("marks unsure" in out) is explained
+
+
 def test_cli_steer_reaches_deep_search(
     robot36_wav: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

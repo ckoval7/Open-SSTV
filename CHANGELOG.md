@@ -39,76 +39,41 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Save audio for partial images.** Turn on "Save audio file alongside
   each decoded image" to keep the recording even when a fade cuts the
   image short.
-- **Station IDs after the picture.** Open-SSTV now reads the FSK ID
-  (MMSSTV and QSSTV format) and the CW ID that many stations send after an
-  image. A trusted ID appears in the status bar and fills an empty
-  Callsign field in the Log QSO dialog; it never replaces a callsign you
-  typed. `open-sstv-decode` prints the IDs it finds, including FSK IDs in
-  recordings whose picture didn't decode. In 200 on-air recordings, it
-  read trusted IDs after 15 of 166 decoded images, from 11 stations. On
-  the HF channel simulator (21 channel types, −5 to 20 dB SNR, 840
-  trials), it read a trusted FSK ID in 65 % of trials, with 1 wrong, and
-  a trusted CW ID in 12 %, with none wrong. CW is read on a fixed grid of
-  Morse units, which on a steady path reads every CW ID from 0 dB SNR. A
-  CW callsign is trusted only when its marks are steady, so on fading
-  paths most CW reads aren't trusted and aren't shown.
-  **Decode Audio** reads the IDs after every image in the file, and the
-  gallery shows each image's trusted ID under its thumbnail.
-- Closely spaced lines, such as a callsign above a signal report, can
-  now appear in separate boxes. The boxes fit the letters more closely
-  and leave out shadows. After reception, Open-SSTV retries unclear
-  lines with different crops. Open-SSTV lowers borderline scores for
-  replacement readings before checking agreement with the audio.
-- **Text on received images.** Open-SSTV reads a wider range of fonts,
-  sizes, and lettering styles and uses the picture and recorded audio
-  together to find text and estimate how likely each line is to be correct.
-  On the on-air test set, Open-SSTV read 233 of 290 lines correctly
-  and identified 99 of 140 callsigns correctly with confidence, with
-  3 confident misreads.
-  Confident lines appear in boxes on the preview, in the list below it,
-  and in the gallery. Saved images stay unchanged.
-  Open-SSTV fills an empty Callsign field in the Log QSO dialog with the
-  call after "DE" or the only call besides yours. A station ID can
-  replace an automatic entry. Any call you type takes precedence.
-  Click a callsign on the preview or in the list below it to copy it
-  to **ToCall**. If a station ID confirms a call in an unclear line,
-  Open-SSTV can show the call alone.
-  For live images and recordings, text recognition uses a separate,
-  smoother copy and the audio. After live reception, the app creates
-  this copy in the background and outlines text on the original preview.
-  The text may take a few extra seconds to appear.
-  Check the callsign before saving. To turn off text recognition, clear
-  **Read text on received images** (Settings → Audio → Receive).
-  At a line score of 0.6 or higher, an exact match with your callsign,
-  a logged call, or a recently heard call can confirm a reading. Your
-  callsign and recently heard calls can also correct a doubtful character
-  when the alternative scores close to the original.
-  After retraining on large letters in heavy noise, the reader identified
-  about 10% more callsigns on test recordings at a similar misread rate.
-  `open-sstv-decode --read-text` prints the lines it reads.
-  The text is also read while the picture is still coming in: about
-  every 1/16 of the rows, Open-SSTV reads the rows received so far and
-  outlines the lines on the live preview, so a callsign can appear
-  before the picture finishes. On 80 test recordings, correct callsigns
-  first appeared a median of 56% of the way through the picture. Some
-  wrong calls show up too (83 distinct correct and 11 distinct wrong
-  over all live reads, mostly 0, 8 and 9 mixed up); the full read
-  replaces them when the picture finishes.
+- **Station IDs after the picture.** Trusted FSK and CW callsigns appear
+  in the status bar and under gallery thumbnails. **Decode Audio** checks
+  each image. The CLI also reports FSK IDs when no picture decodes.
+  In 200 on-air recordings, 15 of 166 decoded pictures had trusted IDs
+  from 11 stations. Across 840 simulations on 21 channel types at −5 to
+  20 dB SNR, 65% of FSK IDs and 12% of CW IDs were correct and trusted.
+  One trusted FSK ID was wrong. No trusted CW IDs were wrong. On a
+  steady path, every CW ID decoded at 0 dB SNR and above. Fading often
+  prevents confirmation of CW IDs.
+- **Text on received images.** Click a callsign in the preview or the
+  list below it to copy it to **ToCall**, even during reception.
+  As the picture arrives, green outlines mark clear lines. Amber
+  outlines mark lines with a `?` for each uncertain character.
+  Closely spaced lines can have separate outlines. Hover over a gallery
+  thumbnail to read the text. Saved images contain no labels or outlines.
+  After reception, **Log QSO** suggests the call after “DE” or, if
+  there isn't one, the only call besides yours. A trusted station ID
+  can replace that suggestion. A call you type is never overwritten.
+  While a call contains a `?`, **Log QSO** blocks saving and
+  **External Log** blocks sending. Silent logging opens the dialog
+  so you can correct the call.
+  On the on-air test set, Open-SSTV read 233 of 290 lines correctly.
+  Of 140 callsigns, Open-SSTV read 99 correctly with high confidence.
+  It also misread 3 with high confidence. Check the call before logging.
+  Text recognition runs locally and is on by default. To turn it off,
+  clear **Read text on received images** in Settings → Audio → Receive.
+  Use `open-sstv-decode --read-text` to print the text.
 - **Stacked letters on received images.** You can now click a callsign
   printed in a column of upright letters along the edge of a picture.
   During reception, the column appears once the last letter is clear
   of the incoming rows or the picture is complete.
-- **Unsure characters are marked.** When enough of a line is clear,
-  the preview and `open-sstv-decode --read-text` show a `?` for each
-  doubtful character. The preview outlines the line in amber. Click a
-  marked callsign to copy it to **ToCall**, which stays outlined in amber
-  until you replace each `?`. Until then, **Log QSO** won't save the
-  contact, silent logging opens the dialog, and **External Log** won't
-  send it.
 - **Steer line timing in Decode Audio** (Settings → Audio → Receive, off
-  by default; `open-sstv-decode --deep --steer`). A small model trained on
-  HF channels moves each line's start to where the picture lines up best,
-  which helps most on multipath.
+  by default). LineNet adjusts the start of each scan line. The largest
+  gains were on multipath channels. For the CLI, use
+  `open-sstv-decode --deep --steer`.
 
 ### Changed
 
@@ -129,18 +94,15 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   header.** An image about 60 Hz off frequency could decode live but
   not from its recording. Decode Audio now finds it.
 - **Decode Audio keeps weak images that start with a VIS header.** A
-  header followed by sync used to need as much sync over the whole
-  image as an image found without a header, so a weak image could
-  decode live and come back empty from its recording.
-- **Partial images without a header start at the top.** Decode Audio
-  used to move a picture that faded before its end down to the bottom
-  of the frame. It now puts the lines at the top, as the live decoder
-  does.
+  weak signal with clear initial sync can decode even if sync fades
+  later in the picture.
+- **Partial images without a header start at the top.** If the signal
+  fades before the end, **Decode Audio** places the received lines at
+  the top of the frame, as in live reception.
 - **Fewer misplaced lines after a sender audio dropout.** When the
-  sending station's sound card skips or repeats audio, Decode Audio and
-  `--deep` now put the lines right after the jump in the right place,
-  instead of leaving several of them torn. In simulated transmissions
-  with dropouts, images improved by about 1.7 dB PSNR.
+  sender's sound card skips or repeats audio, **Decode Audio** and
+  `--deep` realign the lines immediately after the gap or repeat.
+  In simulations with dropouts, PSNR improved by about 1.7 dB.
 - When a line differs from both adjacent lines after a burst of static,
   `open-sstv-decode --deep` gives the adjacent lines more weight during
   noise reduction. PSNR improved by about 0.2–0.3 dB in simulated HF

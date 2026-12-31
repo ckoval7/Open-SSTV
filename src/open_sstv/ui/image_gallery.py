@@ -97,10 +97,10 @@ class ImageGalleryWidget(QListView):
         self.setResizeMode(QListView.ResizeMode.Adjust)
         self.setIconSize(_THUMB_SIZE)
         self.setSpacing(6)
-        # Reserve enough vertical room for the thumbnail plus the mode
-        # label Qt auto-renders underneath it.
+        # Reserve enough vertical room for the thumbnail plus the label Qt
+        # auto-renders underneath it: the mode, and a callsign when one was
+        # read. Sizes differ, so the view must not assume they are uniform.
         self.setMinimumHeight(_THUMB_SIZE.height() + 40)
-        self.setUniformItemSizes(True)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
         self._model = QStandardItemModel(self)
@@ -253,6 +253,9 @@ class ImageGalleryWidget(QListView):
         call = id_call or text_call
         item.setText(f"{mode.value if mode else ''}\n{call}" if call else
                      (mode.value if mode else ""))
+        # Icon mode keeps the size an item was laid out with, which has room
+        # for the mode alone.
+        self.scheduleDelayedItemsLayout()
         tips = []
         if id_call:
             tips.append(f"Station ID: {id_call}")

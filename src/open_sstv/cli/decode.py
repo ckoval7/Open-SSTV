@@ -177,7 +177,7 @@ def _print_text(image: object, path: Path, station_ids: object) -> None:
         return
     for r in reads.shown:
         note = f", matches the {r.id_match} station ID" if r.id_match else ""
-        unsure = "" if r.confident else ", ? marks unsure characters"
+        unsure = ", ? marks unsure characters" if r.marked != r.text else ""
         print(f"sstv-app-decode: text on {path.name}: \"{r.marked}\" "
               f"(confidence {r.confidence:.2f}{note}{unsure})")
     if not reads.shown:

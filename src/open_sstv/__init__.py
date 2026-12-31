@@ -2,6 +2,7 @@
 """sstv-app — open-source cross-platform SSTV transceiver for amateur radio."""
 from __future__ import annotations
 
+import os
 from importlib.metadata import PackageNotFoundError, version
 
 from open_sstv.security import apply_pil_security_limits
@@ -28,3 +29,11 @@ __all__ = ["__version__"]
 # test that opens an image.  See ``open_sstv.security`` for the
 # rationale (decompression-bomb DoS) and the chosen cap (32 MP).
 apply_pil_security_limits()
+
+# Run NumPy's matrix products on one thread. The text and timing models
+# (``open_sstv.ml``) make many small ones, and OpenBLAS otherwise spreads each
+# over every core and spins between them: on a 32-thread desktop one text read
+# took 1.2 s and 34 CPU-seconds, against 0.4 s and 0.4 on one thread. OpenBLAS
+# reads this only as NumPy loads, so it has to be set here, before any module
+# that imports NumPy. A value the user has set is kept.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
