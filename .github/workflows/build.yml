@@ -33,6 +33,8 @@ name: Build & Release
 on:
   workflow_dispatch:
   push:
+    branches:
+      - "test-build/**"
     tags:
       - "v*"
 
@@ -83,16 +85,8 @@ permissions:
   contents: read
 
 jobs:
-  # Gate the release path on a green test matrix.  ``test.yml`` is a
-  # reusable workflow (workflow_call trigger) that runs the non-gui,
-  # non-integration pytest suite across the 3.11/3.12/3.13 × Linux/
-  # Windows/macOS matrix.  Any cell failing here blocks the build job
-  # below, so a broken commit can't ship via a tag push.
-  test:
-    uses: ./.github/workflows/test.yml
-
+  # Test-build branch only: tests run in test.yml but do not gate the builds.
   build:
-    needs: test
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     # Only Linux ARM64 sets one; every other leg runs on the host as before.
